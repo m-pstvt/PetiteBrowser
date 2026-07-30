@@ -11,9 +11,12 @@ ACCEPT_COOKIES_SCRIPT = r"""
   const controls = [...document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]')];
   const target = controls.find((element) => {
     const label = normalise(element.innerText || element.value || element.getAttribute("aria-label"));
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    if (style.display === "none" || style.visibility === "hidden" || rect.width === 0 || rect.height === 0) return false;
     const container = element.closest('[role="dialog"], [aria-modal="true"], [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i]');
     const context = normalise(container ? container.innerText : "");
-    return /^(accept( all| additional)? cookies|allow all cookies|agree and close)$/.test(label) && /cookie|consent|privacy/.test(context);
+    return /^(accept( all| additional)? cookies|allow all cookies|agree and close)$/.test(label) && (!container || /cookie|consent|privacy/.test(context));
   });
   if (!target) return { clicked: false, reason: "no-clear-cookie-accept-control" };
   target.click();
