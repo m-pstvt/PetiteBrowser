@@ -59,7 +59,7 @@ A `session_id` represents a single browser context. It contains:
 
 Sessions expire five minutes after their last successful API call. Expiry deletes the registry and browser state. Any request for an expired session returns `410 SESSION_EXPIRED`; the caller starts a new session.
 
-IDs are scoped to a page revision. Following `l7` creates a new page revision and new IDs. An API response must always include both `session_id` and `page_id`, preventing a caller from accidentally using a stale ID.
+Link IDs are scoped to a session and are never reused while that session is active. Following `l7` creates a new page revision and assigns fresh IDs to its visible links, while `l7` remains followable for the rest of the session. An API response must always include both `session_id` and `page_id`.
 
 ### 4.2 Two evidence sources
 
@@ -142,6 +142,7 @@ All endpoints use JSON and require `X-Session-Id` after session creation.
 | `GET /v1/pages/{page_id}` | Return a page in `outline`, `focused`, or `full` mode. |
 | `GET /v1/pages/{page_id}/sections/{section_id}` | Fetch an identified section; supports `offset` and `limit`. |
 | `POST /v1/pages/{page_id}/links/{link_id}/follow` | Navigate using a registered short link ID. |
+| `POST /v1/pages/{page_id}/controls/{control_id}/expand` | Expand a visible accordion/disclosure in the retained browser context. |
 | `GET /v1/pages/{page_id}/forms/{form_id}` | Describe the visible fields and submit controls of a form. |
 | `PATCH /v1/pages/{page_id}/forms/{form_id}` | Set one or more draft field values; does not submit. |
 | `POST /v1/pages/{page_id}/forms/{form_id}/submit` | Submit the draft after explicit caller intent. |
@@ -152,7 +153,7 @@ All endpoints use JSON and require `X-Session-Id` after session creation.
 `POST /v1/sessions`
 
 ```json
-{"url":"https://example.com/products","mode":"outline","viewport":{"width":1440,"height":900}}
+{"url":"https://example.com/products","mode":"outline","viewport":{"width":1440,"height":1800}}
 ```
 
 Responses include the session/page identifiers, outline, `expires_at`, and warnings. Supported optional controls: `max_chars`, `language`, and `include_navigation` (default `true`).
@@ -161,9 +162,15 @@ Responses include the session/page identifiers, outline, `expires_at`, and warni
 
 `POST /v1/pages/p_1/links/l2/follow`
 
-The service resolves `l2` only from the current page registry. It never accepts a raw destination URL at this endpoint. The response is a new page outline and page ID.
+The service resolves `l2` from the session registry. It never accepts a raw destination URL at this endpoint. The response is a new page outline and page ID.
 
-### 6.3 Form schema and interaction
+### 6.3 Expand a disclosure
+
+`POST /v1/pages/p_1/controls/b1/expand`
+
+The service clicks the rendered control in the retained Playwright context, then returns a new page revision. Collapsed sticky navigation and footer links are represented as `m1` and `f1` rather than repeated actions.
+
+### 6.4 Form schema and interaction
 
 `GET /v1/pages/p_1/forms/f1`
 

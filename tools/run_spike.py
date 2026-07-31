@@ -6,11 +6,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 from pathlib import Path
 
-from petite_browser.atoms import ocr_visible_atoms
 from petite_browser.browser import BrowserSession
+from petite_browser.compact import compact_page
 from petite_browser.link_filter import unique_navigation_links
 from petite_browser.markdown import rendered_html_to_markdown
 from petite_browser.ocr import ocr_screenshot
@@ -27,47 +26,15 @@ async def run(url: str, output_dir: Path) -> None:
         second = await browser.screenshot()
         await browser.page.evaluate("window.scrollTo(0, 0)")
         markdown = await rendered_html_to_markdown(await browser.rendered_html())
-        links = unique_navigation_links(await browser.visible_links(), current_url=browser.page.url)
+        page_url = browser.page.url
+        links = unique_navigation_links(await browser.visible_links(), current_url=page_url)
 
     ocr_first, ocr_second = await asyncio.gather(ocr_screenshot(first), ocr_screenshot(second))
     evidence = classify_sections(markdown, (ocr_first,))
     filtered = "\n\n".join(
         section.section.text for section in evidence if section.status != "hidden_or_collapsed"
     ).strip() + "\n"
-    atoms = ocr_visible_atoms(markdown, ocr_first)
-    dom_link_ids = {link["label"].casefold(): f"l{index}" for index, link in enumerate(links, start=1)}
-    compact_lines = []
-    seen_atom_text: set[str] = set()
-    emitted_link_ids: set[str] = set()
-    for atom in atoms:
-        text = re.sub(r"\b(\w+)(?:\s+\1\b)+", r"\1", atom.text, flags=re.IGNORECASE)
-        if atom.kind == "heading":
-            compact_lines.append("#" * (atom.heading_level or 2) + " " + text)
-        elif atom.kind == "link" and text.casefold() in dom_link_ids:
-            link_id = dom_link_ids[text.casefold()]
-            emitted_link_ids.add(link_id)
-            compact_lines.append(f"{text} [{link_id}]")
-        elif atom.kind == "text":
-            compact_lines.append(text)
-    deduplicated_lines: list[str] = []
-    for line in compact_lines:
-        key = line.casefold()
-        if key not in seen_atom_text:
-            seen_atom_text.add(key)
-            deduplicated_lines.append(line)
-    compact_lines = deduplicated_lines
-    compact = "\n\n".join(compact_lines).strip() + "\n"
-    seen_labels: set[str] = set()
-    actions: list[tuple[str, str]] = []
-    for index, link in enumerate(links, start=1):
-        label = link["label"]
-        link_id = f"l{index}"
-        if label.casefold() not in seen_labels:
-            seen_labels.add(label.casefold())
-            if link_id not in emitted_link_ids:
-                actions.append((link_id, label))
-    if actions:
-        compact = compact.rstrip() + "\n\n## Actions\n" + "\n".join(f"- {label} [{link_id}]" for link_id, label in actions) + "\n"
+    compact, _ = compact_page(markdown, ocr_first, links, page_url=page_url)
     (output_dir / "01-crawl4ai.md").write_text(markdown)
     (output_dir / "02-ocr-filtered.md").write_text(filtered)
     (output_dir / "03-compact.md").write_text(compact)
@@ -77,7 +44,7 @@ async def run(url: str, output_dir: Path) -> None:
         "raw_chars": len(markdown),
         "compact_chars": len(compact),
         "reduction_percent": round((1 - len(compact) / max(1, len(markdown))) * 100, 1),
-        "visible_link_count": len(actions),
+        "visible_link_count": len(links),
         "sections": [
             {"heading": item.section.heading, "status": item.status, "matched_tokens": item.matched_tokens, "token_count": item.token_count}
             for item in evidence

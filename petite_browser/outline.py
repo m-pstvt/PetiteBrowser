@@ -7,12 +7,20 @@ from typing import Any
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_RAW_URL = re.compile(r"<?https?://\S+>?", re.IGNORECASE)
+
+
+def _plain_text(text: str) -> str:
+    """Remove Markdown destinations before text enters an outline response."""
+    text = _LINK.sub(r"\1", text)
+    text = _RAW_URL.sub("", text)
+    text = re.sub(r"[*_`]+", "", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _summary(lines: list[str], limit: int = 240) -> str:
     text = " ".join(line.strip() for line in lines if line.strip())
-    text = _LINK.sub(r"\1", text)
-    text = re.sub(r"[*_`]+", "", text)
+    text = _plain_text(text)
     return text[:limit].rstrip()
 
 
@@ -26,7 +34,7 @@ def sections_from_markdown(markdown: str, *, max_sections: int = 8) -> list[dict
         if match:
             if current_label:
                 sections.append({"label": current_label, "summary": _summary(current_lines)})
-            current_label, current_lines = match.group(2), []
+            current_label, current_lines = _plain_text(match.group(2)), []
         elif current_label:
             current_lines.append(line)
     if current_label:

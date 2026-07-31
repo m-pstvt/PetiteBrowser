@@ -15,6 +15,19 @@ class MarkdownAtom:
     heading_level: int | None = None
 
 
+@dataclass(frozen=True)
+class MarkdownBlock:
+    """One CAI block, preserving the inline atoms that belong together."""
+
+    kind: str
+    atoms: tuple[MarkdownAtom, ...]
+    heading_level: int | None = None
+
+    @property
+    def text(self) -> str:
+        return " ".join(atom.text for atom in self.atoms).strip()
+
+
 def _inline_atoms(children: list, *, kind: str, heading_level: int | None) -> list[MarkdownAtom]:
     atoms: list[MarkdownAtom] = []
     plain: list[str] = []
@@ -58,6 +71,24 @@ def markdown_atoms(markdown: str) -> list[MarkdownAtom]:
         elif token.type == "inline" and token.children:
             atoms.extend(_inline_atoms(token.children, kind="heading" if heading_level else "text", heading_level=heading_level))
     return atoms
+
+def markdown_blocks(markdown: str) -> list[MarkdownBlock]:
+    """Preserve CAI block boundaries instead of flattening inline atoms."""
+    parser = MarkdownIt("commonmark")
+    blocks: list[MarkdownBlock] = []
+    heading_level: int | None = None
+    for token in parser.parse(markdown):
+        if token.type == "heading_open":
+            heading_level = int(token.tag[1])
+        elif token.type == "heading_close":
+            heading_level = None
+        elif token.type == "inline" and token.children:
+            kind = "heading" if heading_level else "text"
+            atoms = tuple(_inline_atoms(token.children, kind=kind, heading_level=heading_level))
+            if atoms:
+                blocks.append(MarkdownBlock(kind, atoms, heading_level))
+    return blocks
+
 
 def ocr_visible_atoms(markdown: str, ocr_text: str) -> list[MarkdownAtom]:
     """Return only Crawl4AI atoms with a contiguous OCR-backed visible span."""
