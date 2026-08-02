@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactively exercise Petite Browser's FastAPI session and link-following API."""
+"""Interactively exercise Petite Browser's v1 or Markdown-first v2 API."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def _post(url: str, *, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+def _request(method: str, url: str, *, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
     request_headers = {"Accept": "text/markdown"}
     if headers:
         request_headers.update(headers)
@@ -19,7 +19,7 @@ def _post(url: str, *, payload: dict | None = None, headers: dict[str, str] | No
     if payload is not None:
         data = json.dumps(payload).encode()
         request_headers["Content-Type"] = "application/json"
-    request = Request(url, data=data, headers=request_headers, method="POST")
+    request = Request(url, data=data, headers=request_headers, method=method)
     try:
         with urlopen(request, timeout=120) as response:
             return response.read().decode(), {key.casefold(): value for key, value in response.headers.items()}
@@ -30,15 +30,30 @@ def _post(url: str, *, payload: dict | None = None, headers: dict[str, str] | No
         raise RuntimeError(f"Cannot reach Petite Browser: {error.reason}") from error
 
 
+def _post(url: str, *, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    return _request("POST", url, payload=payload, headers=headers)
+
+
+def _get(url: str, *, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    return _request("GET", url, headers=headers)
+
+
+def _delete(url: str, *, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    return _request("DELETE", url, headers=headers)
+
+
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN to follow, bN to read, tN to select, or q to quit: ")
+    return await asyncio.to_thread(input, "Enter lN/link, bN/control, xN/expand, tN/text, mN/media, fN/form, or q: ")
 
 
-async def browse(url: str, server: str) -> None:
+async def browse(url: str, server: str, api_version: int = 2) -> None:
     """Create one API session, then follow short IDs until the user quits."""
     server = server.rstrip("/")
-    print(f"Requesting {url} from {server}…", flush=True)
-    output, headers = await asyncio.to_thread(_post, f"{server}/v1/sessions", payload={"url": url, "mode": "outline"})
+    prefix = f"{server}/v{api_version}"
+    print(f"Requesting {url} from {prefix}…", flush=True)
+    output, headers = await asyncio.to_thread(
+        _post, f"{prefix}/sessions", payload={"url": url, **({"mode": "outline"} if api_version == 1 else {})}
+    )
     try:
         session_id = headers["x-session-id"]
         page_id = headers["x-page-id"]
@@ -53,24 +68,29 @@ async def browse(url: str, server: str) -> None:
         if selection == "q":
             print("Leaving the API session to expire.", flush=True)
             return
-        if selection in {"m1", "f1"}:
-            print(f"{selection} is a collapsed region marker, not an action.", flush=True)
+        if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
+            print("Enter a displayed lN, bN, xN, tN, mN, fN ID (or q).", flush=True)
             continue
-        if not re.fullmatch(r"[lbt]\d+", selection):
-            print("Enter a displayed lN, bN, or tN ID (or q).", flush=True)
-            continue
-        action = "Reading" if selection.startswith("b") else ("Selecting" if selection.startswith("t") else "Following")
-        print(f"{action} {selection or '(empty)'} through the API…", flush=True)
+        kind = selection[0]
+        action = {"l": "Following", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]
+        print(f"{action} {selection} through the API…", flush=True)
         try:
-            endpoint = (
-                f"{server}/v1/pages/{page_id}/sections" if selection.startswith("b")
-                else f"{server}/v1/pages/{page_id}/controls/{selection}/select" if selection.startswith("t")
-                else f"{server}/v1/pages/{page_id}/links/{selection}/follow"
-            )
-            payload = {"ids": [selection]} if selection.startswith("b") else None
-            output, headers = await asyncio.to_thread(
-                _post, endpoint, payload=payload, headers={"X-Session-Id": session_id}
-            )
+            request_headers = {"X-Session-Id": session_id}
+            if api_version == 1:
+                endpoint = (f"{prefix}/pages/{page_id}/sections" if kind == "b" else f"{prefix}/pages/{page_id}/controls/{selection}/select" if kind == "t" else f"{prefix}/pages/{page_id}/links/{selection}/follow")
+                output, headers = await asyncio.to_thread(_post, endpoint, payload={"ids": [selection]} if kind == "b" else None, headers=request_headers)
+            elif kind == "l":
+                output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/links/{selection}/follow", headers=request_headers)
+            elif kind == "b":
+                output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/controls/{selection}/expand", headers=request_headers)
+            elif kind == "x":
+                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/expand/{selection}", headers=request_headers)
+            elif kind == "t":
+                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/text/{selection}", headers=request_headers)
+            elif kind == "m":
+                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/media/{selection}", headers=request_headers)
+            else:
+                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/forms/{selection}", headers=request_headers)
             if "x-page-id" in headers:
                 page_id = headers["x-page-id"]
         except RuntimeError as error:
@@ -81,8 +101,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
+    parser.add_argument("--api-version", type=int, choices=(1, 2), default=2, help="API version (default: 2; use 1 for the legacy client)")
     args = parser.parse_args()
-    asyncio.run(browse(args.url, args.server))
+    asyncio.run(browse(args.url, args.server, args.api_version))
     return 0
 
 
