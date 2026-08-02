@@ -1,4 +1,4 @@
-from petite_browser.v2_model import RepeatingBlock, serialize_block, serialize_page, word_excerpt
+from petite_browser.v2_model import ControlGroup, RepeatingBlock, serialize_block, serialize_control_group, serialize_page, word_excerpt
 
 
 def test_repeating_block_keeps_item_fields_and_actions_together():
@@ -19,6 +19,12 @@ def test_word_excerpt_is_bounded_and_reports_actual_range():
     excerpt, start, end, total = word_excerpt("one two three four five six", 2, 3)
 
     assert (excerpt, start, end, total) == ("three four five", 2, 5, 6)
+
+
+def test_control_group_compacts_repeated_options():
+    output = serialize_control_group(ControlGroup("g7", "Search Material", ["Wood (481)", "Metal (216)"], "options"))
+
+    assert output == "## Search Material [options:g7; options:2]\nWood (481) · Metal (216)"
 
 
 def test_page_serialization_is_markdown_not_json():

@@ -142,15 +142,17 @@ class BrowserSession:
                     const sample = items[0];
                     const all = [...parent.children].filter(child => signature(child) === key && text(child));
                     const label = parent.getAttribute('aria-label') || parent.querySelector(':scope > h1, :scope > h2, :scope > h3')?.innerText || (parent.previousElementSibling?.innerText || '').split('\n')[0] || 'Repeated items';
+                    const isControlGroup = items.every(item => item.matches('button, [role=button], label, [role=checkbox], [role=menuitem]') || item.querySelector('input[type=checkbox], input[type=radio], button, [role=checkbox], [role=menuitem]'));
+                    const groupKind = parent.closest('nav, [role=navigation], [role=menu], [role=listbox]') ? 'menu' : (isControlGroup ? 'options' : 'repeating_block');
                     const itemData = items.map((item, index) => ({
                         id: `item-${index + 1}`,
-                        label: (item.querySelector('[itemprop=name], h1, h2, h3, h4, h5, h6, a[href]')?.innerText || text(item)).replace(/\s+/g, ' ').trim().slice(0, 160),
+                        label: ((item.querySelector('label, [itemprop=name], h1, h2, h3, h4, h5, h6, a[href]')?.innerText || text(item)).replace(/\s+/g, ' ').trim().replace(/^(?:checkbox|radio)\s+button\s+\S+\s+-\s+(?:not checked|checked)\s+/i, '').slice(0, 160)),
                         text: text(item).slice(0, 300), fields: fieldNames(item),
                         actions: [...item.querySelectorAll('a[href], button, [role=button]')].filter(visible).slice(0, 4).map((action, actionIndex) => ({id: `action-${index + 1}-${actionIndex + 1}`, label: (action.innerText || action.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80)})).filter(action => action.label)
                     }));
                     const fields = [...new Set(itemData.flatMap(item => item.fields))];
                     const box = sample.getBoundingClientRect();
-                    const candidate = {label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), count: all.length, fields, items: itemData, x: Math.round(box.x), y: Math.round(box.y)};
+                    const candidate = {kind: groupKind, label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), count: all.length, fields, items: itemData, x: Math.round(box.x), y: Math.round(box.y)};
                     const groupKey = `${Math.round(box.x / 8)}:${Math.round(box.y / 8)}:${key}`;
                     if (!groups.has(groupKey) || groups.get(groupKey).count < candidate.count) groups.set(groupKey, candidate);
                 }

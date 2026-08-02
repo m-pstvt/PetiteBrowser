@@ -21,6 +21,14 @@ class RepeatingBlock:
     expand: str | None = None
 
 
+@dataclass
+class ControlGroup:
+    id: str
+    label: str
+    options: list[str]
+    kind: str = "options"
+
+
 def _clean(value: str) -> str:
     return re.sub(r"\s+", " ", value or "").strip()
 
@@ -61,10 +69,16 @@ def serialize_block(block: RepeatingBlock) -> str:
     return "\n".join(lines)
 
 
+def serialize_control_group(group: ControlGroup) -> str:
+    options = " · ".join(group.options)
+    return f"## {group.label} {_handle(group.kind, group.id, options=len(group.options))}\n{options}"
+
+
 def serialize_page(*, title: str, session_id: str, page_id: str, revision: int,
                    expires_at: str, blocks: list[RepeatingBlock],
                    sections: list[dict[str, str]] | None = None,
-                   media_ids: list[str] | None = None) -> str:
+                   media_ids: list[str] | None = None,
+                   control_groups: list[ControlGroup] | None = None) -> str:
     lines = [f"# {_clean(title) or 'Page'}", "", _handle("session", session_id),
              _handle("page", page_id), _handle("revision", str(revision)),
              _handle("expires", expires_at)]
@@ -74,6 +88,8 @@ def serialize_page(*, title: str, session_id: str, page_id: str, revision: int,
             lines.append(_clean(section["summary"]))
     for block in blocks:
         lines.extend(("", serialize_block(block)))
+    for group in control_groups or []:
+        lines.extend(("", serialize_control_group(group)))
     if media_ids:
         lines.extend(("", "---", "Media: " + " ".join(_handle("media", media_id) for media_id in media_ids)))
     return "\n".join(lines).rstrip() + "\n"

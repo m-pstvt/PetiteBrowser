@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .browser import BrowserSession, Viewport
-from .v2_model import RepeatingBlock, first_words, serialize_page, word_excerpt
+from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page, word_excerpt
 
 V2_SESSION_TTL = timedelta(minutes=5)
 
@@ -35,6 +35,7 @@ class V2Page:
     text: dict[str, str] = field(default_factory=dict)
     controls: dict[str, dict[str, str]] = field(default_factory=dict)
     forms: dict[str, dict[str, Any]] = field(default_factory=dict)
+    control_groups: list[ControlGroup] = field(default_factory=list)
 
 
 @dataclass
@@ -81,9 +82,14 @@ class V2SessionService:
             labels[link_id] = link["label"]
 
         blocks: list[RepeatingBlock] = []
+        control_groups: list[ControlGroup] = []
         for raw in await browser.visible_repeating_blocks():
             block_id = f"g{session.next_block}"
             session.next_block += 1
+            if raw.get("kind") in {"options", "menu"}:
+                options = [item.get("label", "") for item in raw.get("items", []) if item.get("label")]
+                control_groups.append(ControlGroup(block_id, raw.get("label") or ("Menu" if raw.get("kind") == "menu" else "Filters"), options, raw["kind"]))
+                continue
             items: list[dict[str, Any]] = []
             for raw_item in raw.get("items", []):
                 item = {"id": f"i{session.next_item}", "label": raw_item.get("label", "")}
@@ -130,13 +136,14 @@ class V2SessionService:
             media_id = f"m{session.next_media}"
             session.next_media += 1
             media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
-        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms)
+        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups)
 
     def _markdown(self, session: V2Session) -> str:
         media_ids = list(session.page.media)
         output = serialize_page(title=session.page.title, session_id=session.id, page_id=session.page.id,
                               revision=session.revision, expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(),
-                              blocks=session.page.blocks, sections=session.page.sections, media_ids=media_ids)
+                              blocks=session.page.blocks, sections=session.page.sections, media_ids=media_ids,
+                              control_groups=session.page.control_groups)
         if session.page.controls:
             output += "\n## Collapsed sections\n\n" + "\n".join(
                 f"- {control['label']} [control:{control_id}]"
