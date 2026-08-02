@@ -272,7 +272,7 @@ class BrowserSession:
                 return {tag, role, label, text, state, rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)], children};
             };
             return walk(document.body) || {tag: 'body', role: '', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
-        }""", {"viewportOnly": viewport_only, "maxNodes": Math.max(100, Math.min(max_nodes, 10000))})
+        }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
 
     async def rendered_html(self) -> str:
         """Return the current post-interaction DOM snapshot."""
