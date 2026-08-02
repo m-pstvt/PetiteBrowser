@@ -66,7 +66,14 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
         print("\n" + output)
         selection = (await _prompt()).strip().casefold()
         if selection == "q":
-            print("Leaving the API session to expire.", flush=True)
+            if api_version == 2:
+                try:
+                    await asyncio.to_thread(_delete, f"{prefix}/sessions/{session_id}", headers={"X-Session-Id": session_id})
+                    print("Closed the API session.", flush=True)
+                except RuntimeError as error:
+                    print(error, flush=True)
+            else:
+                print("Leaving the API session to expire.", flush=True)
             return
         if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
             print("Enter a displayed lN, bN, xN, tN, mN, fN ID (or q).", flush=True)
