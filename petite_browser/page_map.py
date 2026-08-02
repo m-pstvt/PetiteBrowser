@@ -16,6 +16,7 @@ class PageMapItem:
     fields: list[str]
     rect: tuple[int, int, int, int]
     actions: list[dict[str, str]] = field(default_factory=list)
+    metadata: dict[str, str] = field(default_factory=dict)
 
     @property
     def visible(self) -> bool:
@@ -65,7 +66,10 @@ class PageMap:
 def item_details(item: PageMapItem) -> dict[str, Any]:
     """Return compact, local fields without breaking item ownership."""
     result: dict[str, Any] = {"id": item.id, "label": item.label}
-    if "price" in item.fields:
+    for key in ("offer", "price", "was", "variants"):
+        if item.metadata.get(key):
+            result[key] = item.metadata[key]
+    if "price" in item.fields and "price" not in result:
         result["price"] = next((part for part in item.text.split() if any(symbol in part for symbol in "$£€")), "")
     if "rating" in item.fields:
         result["rating"] = "rating"

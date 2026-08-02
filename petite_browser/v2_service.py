@@ -115,7 +115,7 @@ class V2SessionService:
                     if action_id:
                         actions.append({"id": action_id, "label": action["label"]})
                 rect = tuple(raw_item.get("rect", [0, 0, 0, 0]))
-                map_items.append(PageMapItem(item_id, block_id, raw_item.get("label", ""), raw_item.get("text", ""), raw_item.get("state", "offscreen"), raw_item.get("fields", []), rect, actions))
+                map_items.append(PageMapItem(item_id, block_id, raw_item.get("label", ""), raw_item.get("text", ""), raw_item.get("state", "offscreen"), raw_item.get("fields", []), rect, actions, raw_item.get("metadata", {})))
             if not map_items or not any(item.visible for item in map_items) or set(raw.get("fields", [])) <= {"actions"}:
                 continue
             expand_id = None
@@ -246,7 +246,7 @@ class V2SessionService:
             block = session.page.page_map.blocks[item.block_id]
             details = item_details(item)
             lines.extend((f"## {item.label} [item:{item.id}; block:{block.id}]", ""))
-            for key in ("price", "rating", "availability"):
+            for key in ("offer", "price", "was", "variants", "rating", "availability"):
                 if details.get(key):
                     lines.append(f"- {key.title()}: {details[key]}")
             for action in details.get("actions", []):

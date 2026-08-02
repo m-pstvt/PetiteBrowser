@@ -184,6 +184,22 @@ class BrowserSession:
                 if (element.querySelector('a[href], button, [role=button]')) fields.add('actions');
                 return [...fields];
             };
+            const productFacts = element => {
+                const value = text(element);
+                const prices = [...value.matchAll(/[$£€]\s?\d[\d,]*(?:\.\d{2})?(?:\s*(?:-|to)\s*[$£€]?\s?\d[\d,]*(?:\.\d{2})?)?/g)];
+                const previousMatch = value.match(/\bwas\s+([$£€]\s?\d[\d,]*(?:\.\d{2})?)/i);
+                const current = prices.find(match => !/was\s*$/i.test(value.slice(Math.max(0, match.index - 8), match.index)));
+                const named = [...element.querySelectorAll('[itemprop="name"], [data-testid*="title" i], [data-test*="title" i], [class*="title" i], h1, h2, h3, h4, h5, h6)')]
+                    .map(text).find(candidate => candidate && candidate.length < 180 && !/[$£€]\s?\d/.test(candidate));
+                let title = named || (current ? value.slice(0, current.index) : value);
+                title = title.replace(/\s+/g, ' ').trim();
+                const offerMatch = title.match(/^(?:(?:up\s+to\s+)?\d{1,3}%\s*off(?:\s*-\s*clearance)?|clearance|price drop|new|special buy|offer)\b(?:\s*-\s*)?/i);
+                const offer = offerMatch ? offerMatch[0].replace(/\s*-\s*$/, '').trim() : '';
+                if (offer) title = title.slice(offerMatch[0].length).trim();
+                title = title.replace(/^(?:checkbox|radio)\s+button\s+\S+\s+-\s+(?:not checked|checked)\s+/i, '').trim();
+                const variants = value.match(/\b(\d+\s+colou?rs?)\b/i)?.[1] || '';
+                return {title: title.slice(0, 160), offer, price: current?.[0] || '', was: previousMatch?.[1] || '', variants};
+            };
             const candidates = [];
             for (const parent of document.querySelectorAll('body *')) {
                 const children = [...parent.children].filter(child => stateOf(child) !== 'hidden' && text(child));
@@ -198,8 +214,8 @@ class BrowserSession:
                     const label = parent.getAttribute('aria-label') || parent.querySelector(':scope > h1, :scope > h2, :scope > h3')?.innerText || (parent.previousElementSibling?.innerText || '').split('\n')[0] || (kind === 'options' ? 'Filters' : 'Repeated items');
                     const itemData = items.map(item => {
                         const box = item.getBoundingClientRect();
-                        const rawLabel = (item.querySelector('label, [itemprop=name], h1, h2, h3, h4, h5, h6, a[href]')?.innerText || text(item)).replace(/\s+/g, ' ').trim();
-                        return {label: rawLabel.replace(/^(?:checkbox|radio)\s+button\s+\S+\s+-\s+(?:not checked|checked)\s+/i, '').slice(0, 160), text: text(item).slice(0, 500), state: stateOf(item), fields: fieldsFor(item), rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)], actions: [...item.querySelectorAll('a[href], button, [role=button]')].slice(0, 4).map(action => ({label: (action.innerText || action.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80), href: action.href || ''})).filter(action => action.label)};
+                        const facts = productFacts(item);
+                        return {label: facts.title || text(item).slice(0, 160), text: text(item).slice(0, 500), metadata: {offer: facts.offer, price: facts.price, was: facts.was, variants: facts.variants}, state: stateOf(item), fields: fieldsFor(item), rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)], actions: [...item.querySelectorAll('a[href], button, [role=button]')].slice(0, 4).map(action => ({label: (action.innerText || action.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80), href: action.href || ''})).filter(action => action.label)};
                     });
                     const fields = [...new Set(itemData.flatMap(item => item.fields))];
                     const box = parent.getBoundingClientRect();

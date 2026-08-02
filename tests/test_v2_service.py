@@ -41,8 +41,8 @@ class FakeV2Browser:
     async def page_map_blocks(self):
         return [
             {"kind": "repeating_block", "region": "main", "label": "Products", "fields": ["title", "price", "actions"], "items": [
-                {"label": "Book", "text": "Book £10", "state": "visible", "fields": ["title", "price"], "rect": [0, 0, 100, 100], "actions": []},
-                {"label": "Notebook", "text": "Notebook £15", "state": "offscreen", "fields": ["title", "price"], "rect": [0, 1900, 100, 100], "actions": []},
+                {"label": "Book", "text": "Book £10", "metadata": {"price": "£10"}, "state": "visible", "fields": ["title", "price"], "rect": [0, 0, 100, 100], "actions": []},
+                {"label": "Notebook", "text": "Notebook £15", "metadata": {"offer": "New", "price": "£15", "was": "£20", "variants": "2 Colours"}, "state": "offscreen", "fields": ["title", "price"], "rect": [0, 1900, 100, 100], "actions": []},
             ]},
             {"kind": "repeating_block", "region": "footer", "label": "Legal", "fields": ["actions"], "items": [{"label": "Terms", "text": "Terms", "state": "visible", "fields": ["actions"], "rect": [0, 0, 10, 10], "actions": []}]},
             {"kind": "menu", "region": "navigation", "label": "Main menu", "fields": ["actions"], "items": [{"label": "Home", "state": "visible"}, {"label": "Shop", "state": "visible"}]},
@@ -75,8 +75,11 @@ def test_v2_service_creates_markdown_without_ocr():
     recalled = run(service.items(session.id, session.page.id, ["i2"]))
     assert "## Notebook [item:i2; block:g1]" in recalled
     assert "Price: £15" in recalled
+    assert "Offer: New" in recalled
+    assert "Was: £20" in recalled
+    assert "Variants: 2 Colours" in recalled
     expanded = run(service.expand(session.id, session.page.id, "x1"))
-    assert "Notebook — £15" in expanded
+    assert "Notebook — £15 (was £20) · New · 2 Colours" in expanded
     assert "[media:m1]" in output
     assert "one two three four five… [text:t1; words:42]" in output
     selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))

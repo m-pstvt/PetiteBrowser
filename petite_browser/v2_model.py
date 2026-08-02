@@ -55,12 +55,21 @@ def serialize_block(block: RepeatingBlock) -> str:
     fields = ",".join(block.fields)
     lines = [f"## {block.label} {_handle('block', block.id, items=block.count, fields=fields)}"]
     for item in block.items:
-        values = []
-        for key, value in item.items():
-            if key in {"id", "actions"} or value in (None, "", []):
-                continue
-            values.append(f"{value}")
-        line = " — ".join(values) if values else "item"
+        if item.get("price"):
+            price = str(item["price"])
+            if item.get("was"):
+                price += f" (was {item['was']})"
+            extras = [str(item[key]) for key in ("offer", "variants") if item.get(key)]
+            line = " — ".join([str(item.get("label") or "item"), price])
+            if extras:
+                line += " · " + " · ".join(extras)
+        else:
+            values = []
+            for key, value in item.items():
+                if key in {"id", "actions", "was", "offer", "variants"} or value in (None, "", []):
+                    continue
+                values.append(f"{value}")
+            line = " — ".join(values) if values else "item"
         line += " " + _handle("item", str(item["id"]))
         for action in item.get("actions", []):
             line += " " + _handle(action.get("kind", "link"), action["id"], label=action["label"])
