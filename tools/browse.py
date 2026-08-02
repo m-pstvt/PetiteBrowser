@@ -8,6 +8,7 @@ import asyncio
 import json
 import re
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -40,6 +41,39 @@ def _get(url: str, *, headers: dict[str, str] | None = None) -> tuple[str, dict[
 
 def _delete(url: str, *, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
     return _request("DELETE", url, headers=headers)
+
+
+def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Fetch all text chunks advertised by a v2 text handle."""
+    advertised = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)\]", page_output)
+    first, response_headers = _get(f"{endpoint}?{urlencode({'start_word': 0, 'word_count': 100})}", headers=headers)
+    footer = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)-(\d+)/(\d+)\]", first)
+    if not footer:
+        return first, response_headers
+
+    total = int(footer.group(3))
+    if advertised:
+        total = max(total, int(advertised.group(1)))
+    parts = [first[:footer.start()].rstrip()] if first[:footer.start()].strip() else []
+    start = int(footer.group(2)) + 1
+    while start < total:
+        chunk, response_headers = _get(
+            f"{endpoint}?{urlencode({'start_word': start, 'word_count': 100})}", headers=headers
+        )
+        next_footer = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)-(\d+)/(\d+)\]", chunk)
+        if not next_footer:
+            parts.append(chunk.rstrip())
+            break
+        body = chunk[:next_footer.start()].rstrip()
+        if body:
+            parts.append(body)
+        next_start = int(next_footer.group(2)) + 1
+        if next_start <= start:
+            break
+        start = next_start
+        total = max(total, int(next_footer.group(3)))
+    final_footer = f"[text:{text_id}; words:0-{max(0, total - 1)}/{total}]"
+    return "\n\n".join(parts) + "\n\n" + final_footer + "\n", response_headers
 
 
 async def _prompt() -> str:
@@ -93,7 +127,12 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
             elif kind == "x":
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/expand/{selection}", headers=request_headers)
             elif kind == "t":
-                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/text/{selection}", headers=request_headers)
+                if api_version == 2:
+                    output, headers = await asyncio.to_thread(
+                        _get_complete_text, f"{prefix}/pages/{page_id}/text/{selection}", selection, output, headers=request_headers
+                    )
+                else:
+                    output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/text/{selection}", headers=request_headers)
             elif kind == "m":
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/media/{selection}", headers=request_headers)
             else:
