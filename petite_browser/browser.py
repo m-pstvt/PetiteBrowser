@@ -193,7 +193,8 @@ class BrowserSession:
                 for (const [key, items] of bySignature) {
                     if (items.length < 2) continue;
                     const isControlGroup = items.every(item => item.matches('button, [role=button], label, [role=checkbox], [role=menuitem]') || item.querySelector('input[type=checkbox], input[type=radio], button, [role=checkbox], [role=menuitem]'));
-                    const kind = parent.closest('nav, [role=navigation], [role=menu], [role=listbox]') ? 'menu' : (isControlGroup ? 'options' : 'repeating_block');
+                    const region = parent.closest('footer, [role=contentinfo]') ? 'footer' : (parent.closest('nav, [role=navigation], [role=menu], header, [role=banner]') ? 'navigation' : (parent.closest('aside, [role=complementary]') ? 'sidebar' : (parent.closest('form, fieldset') ? 'form' : (parent.closest('main, [role=main], article') ? 'main' : 'other'))));
+                    const kind = region === 'navigation' ? 'menu' : (isControlGroup ? 'options' : 'repeating_block');
                     const label = parent.getAttribute('aria-label') || parent.querySelector(':scope > h1, :scope > h2, :scope > h3')?.innerText || (parent.previousElementSibling?.innerText || '').split('\n')[0] || (kind === 'options' ? 'Filters' : 'Repeated items');
                     const itemData = items.map(item => {
                         const box = item.getBoundingClientRect();
@@ -202,13 +203,13 @@ class BrowserSession:
                     });
                     const fields = [...new Set(itemData.flatMap(item => item.fields))];
                     const box = parent.getBoundingClientRect();
-                    candidates.push({kind, label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), fields, items: itemData, rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)]});
+                    candidates.push({kind, region, label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), fields, items: itemData, rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)]});
                 }
             }
             candidates.sort((a, b) => b.items.length - a.items.length);
             const accepted = [];
             for (const candidate of candidates) {
-                if (accepted.some(other => other.kind === candidate.kind && other.label === candidate.label && other.items.length >= candidate.items.length)) continue;
+                if (accepted.some(other => other.kind === candidate.kind && other.region === candidate.region && other.label === candidate.label && other.items.length >= candidate.items.length)) continue;
                 accepted.push(candidate);
                 if (accepted.length >= 30) break;
             }

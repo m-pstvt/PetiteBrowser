@@ -39,10 +39,15 @@ class FakeV2Browser:
         return [{"label": "Products", "count": 2, "fields": ["title", "price", "actions"], "items": [{"label": "Book", "text": "Book £10", "fields": ["title", "price"], "actions": []}]}]
 
     async def page_map_blocks(self):
-        return [{"kind": "repeating_block", "label": "Products", "fields": ["title", "price", "actions"], "items": [
-            {"label": "Book", "text": "Book £10", "state": "visible", "fields": ["title", "price"], "rect": [0, 0, 100, 100], "actions": []},
-            {"label": "Notebook", "text": "Notebook £15", "state": "offscreen", "fields": ["title", "price"], "rect": [0, 1900, 100, 100], "actions": []},
-        ]}]
+        return [
+            {"kind": "repeating_block", "region": "main", "label": "Products", "fields": ["title", "price", "actions"], "items": [
+                {"label": "Book", "text": "Book £10", "state": "visible", "fields": ["title", "price"], "rect": [0, 0, 100, 100], "actions": []},
+                {"label": "Notebook", "text": "Notebook £15", "state": "offscreen", "fields": ["title", "price"], "rect": [0, 1900, 100, 100], "actions": []},
+            ]},
+            {"kind": "repeating_block", "region": "footer", "label": "Legal", "fields": ["actions"], "items": [{"label": "Terms", "text": "Terms", "state": "visible", "fields": ["actions"], "rect": [0, 0, 10, 10], "actions": []}]},
+            {"kind": "menu", "region": "navigation", "label": "Main menu", "fields": ["actions"], "items": [{"label": "Home", "state": "visible"}, {"label": "Shop", "state": "visible"}]},
+            {"kind": "options", "region": "sidebar", "label": "Search Colour", "fields": ["actions"], "items": [{"label": "Grey", "state": "visible"}]},
+        ]
 
     async def visible_media(self):
         return [{"type": "img", "alt": "Cover", "source": "https://example.test/cover.jpg", "width": 100, "height": 100}]
@@ -64,6 +69,9 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "[block:g1; items:2; fields:title,price,actions]" in output
     assert "Book — £10" in output
     assert "More: i2 Notebook" in output
+    assert "## Main menu [menu:m1; options:1]" in output
+    assert "## Filters [filters:f1; options:1]" in output
+    assert "Legal" not in output
     recalled = run(service.items(session.id, session.page.id, ["i2"]))
     assert "## Notebook [item:i2; block:g1]" in recalled
     assert "Price: £15" in recalled

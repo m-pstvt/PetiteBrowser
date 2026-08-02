@@ -88,12 +88,22 @@ class V2SessionService:
         control_groups: list[ControlGroup] = []
         page_map = PageMap()
         href_ids = {href: link_id for link_id, href in link_map.items()}
+        filter_labels: list[str] = []
+        navigation_count = 0
         for raw in await browser.page_map_blocks():
             block_id = f"g{session.next_block}"
             session.next_block += 1
-            if raw.get("kind") in {"options", "menu"}:
-                options = [item.get("label", "") for item in raw.get("items", []) if item.get("label") and item.get("state") == "visible"]
-                control_groups.append(ControlGroup(block_id, raw.get("label") or ("Menu" if raw.get("kind") == "menu" else "Filters"), options, raw["kind"]))
+            region = raw.get("region", "other")
+            if raw.get("kind") == "menu":
+                navigation_count += len(raw.get("items", []))
+                continue
+            if raw.get("kind") == "options":
+                if region in {"main", "sidebar", "form"}:
+                    label = (raw.get("label") or "Filters").removeprefix("Search ")
+                    if label not in filter_labels:
+                        filter_labels.append(label)
+                continue
+            if region in {"footer", "navigation"}:
                 continue
             map_items: list[PageMapItem] = []
             for raw_item in raw.get("items", []):
@@ -106,6 +116,8 @@ class V2SessionService:
                         actions.append({"id": action_id, "label": action["label"]})
                 rect = tuple(raw_item.get("rect", [0, 0, 0, 0]))
                 map_items.append(PageMapItem(item_id, block_id, raw_item.get("label", ""), raw_item.get("text", ""), raw_item.get("state", "offscreen"), raw_item.get("fields", []), rect, actions))
+            if not map_items or not any(item.visible for item in map_items) or set(raw.get("fields", [])) <= {"actions"}:
+                continue
             expand_id = None
             if any(not item.visible for item in map_items):
                 expand_id = f"x{session.next_expand}"
@@ -117,6 +129,11 @@ class V2SessionService:
             if map_block.kind == "repeating_block" and "price" in map_block.fields and map_block.count <= 100:
                 deferred_index = [(item.id, item.label) for item in map_block.deferred_items]
             blocks.append(RepeatingBlock(block_id, map_block.label, map_block.count, map_block.fields, visible_items, expand_id, deferred_index))
+
+        if navigation_count:
+            control_groups.append(ControlGroup("m1", "Main menu", [f"{navigation_count} routes"], "menu"))
+        if filter_labels:
+            control_groups.append(ControlGroup("f1", "Filters", filter_labels[:10], "filters"))
 
         sections: list[dict[str, str]] = []
         current: dict[str, str] | None = None
@@ -138,6 +155,9 @@ class V2SessionService:
                 current["summary"] = (current["summary"] + " " + text).strip()[:240]
         if current:
             sections.append(current)
+        if any("price" in block.fields and block.visible_items for block in page_map.blocks.values()) and sections:
+            summary = sections[0].get("summary", "").split("Product List", maxsplit=1)[0].strip()
+            sections = [{**sections[0], "summary": summary}] if summary else []
         media: dict[str, dict[str, Any]] = {}
         for raw_media in await browser.visible_media():
             media_id = f"m{session.next_media}"
