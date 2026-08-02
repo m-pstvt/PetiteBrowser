@@ -28,7 +28,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
-    parser.add_argument("--viewport-only", action="store_true", help="Show only nodes intersecting the initial viewport")
+    parser.add_argument("--visible", "--viewport-only", dest="viewport_only", action="store_true", help="Show only nodes intersecting the initial viewport")
     parser.add_argument("--max-nodes", type=int, default=2000, help="Maximum DOM nodes to print (default: 2000)")
     args = parser.parse_args()
 
