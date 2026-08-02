@@ -238,6 +238,42 @@ class BrowserSession:
             return atoms;
         }""")
 
+    async def dom_hierarchy(self, *, viewport_only: bool = False, max_nodes: int = 2000) -> dict[str, Any]:
+        """Return a bounded semantic DOM tree with approximate visual geometry."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""({viewportOnly, maxNodes}) => {
+            const semanticTags = new Set(['main', 'header', 'nav', 'footer', 'aside', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'form', 'label', 'button', 'a', 'input', 'select', 'textarea', 'fieldset', 'legend', 'figure', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'blockquote']);
+            let nodes = 0;
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const stateOf = element => {
+                const style = getComputedStyle(element);
+                const box = element.getBoundingClientRect();
+                const hidden = style.display === 'none' || style.visibility === 'hidden' || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]');
+                if (hidden) return 'hidden';
+                if (element.getAttribute('aria-expanded') === 'false') return 'collapsed';
+                if (box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return 'offscreen';
+                if (element.checkVisibility) { try { if (!element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return 'hidden'; } catch (_) {} }
+                return 'visible';
+            };
+            const walk = element => {
+                if (++nodes > maxNodes || ['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'].includes(element.tagName)) return null;
+                const state = stateOf(element);
+                if (viewportOnly && state !== 'visible') return null;
+                const children = [...element.children].map(walk).filter(Boolean);
+                const tag = element.tagName.toLowerCase();
+                const role = element.getAttribute('role') || '';
+                const directText = [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.nodeValue).join(' ');
+                const text = clean(directText).slice(0, 240);
+                const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || element.getAttribute('name') || '');
+                const meaningful = semanticTags.has(tag) || !!role || !!label || !!text || children.length > 0;
+                if (!meaningful) return null;
+                const box = element.getBoundingClientRect();
+                return {tag, role, label, text, state, rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)], children};
+            };
+            return walk(document.body) || {tag: 'body', role: '', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+        }""", {"viewportOnly": viewport_only, "maxNodes": Math.max(100, Math.min(max_nodes, 10000))})
+
     async def rendered_html(self) -> str:
         """Return the current post-interaction DOM snapshot."""
         if self.page is None:

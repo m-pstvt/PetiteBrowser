@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Print the v2 DOM hierarchy for a URL."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def request(method: str, url: str, *, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    request_headers = {"Accept": "text/markdown"}
+    request_headers.update(headers or {})
+    data = json.dumps(payload).encode() if payload is not None else None
+    if data is not None:
+        request_headers["Content-Type"] = "application/json"
+    try:
+        with urlopen(Request(url, data=data, headers=request_headers, method=method), timeout=120) as response:
+            return response.read().decode(), {key.casefold(): value for key, value in response.headers.items()}
+    except HTTPError as error:
+        raise RuntimeError(f"Server returned {error.code}: {error.read().decode().strip()}") from error
+    except URLError as error:
+        raise RuntimeError(f"Cannot reach Petite Browser: {error.reason}") from error
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url", help="Initial http(s) URL")
+    parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
+    parser.add_argument("--viewport-only", action="store_true", help="Show only nodes intersecting the initial viewport")
+    parser.add_argument("--max-nodes", type=int, default=2000, help="Maximum DOM nodes to print (default: 2000)")
+    args = parser.parse_args()
+
+    server = args.server.rstrip("/")
+    session_output, headers = request("POST", f"{server}/v2/sessions", payload={"url": args.url})
+    session_id = headers.get("x-session-id")
+    page_id = headers.get("x-page-id")
+    if not session_id or not page_id:
+        raise RuntimeError("Session response did not include X-Session-Id and X-Page-Id headers")
+    try:
+        query = f"viewport_only={'true' if args.viewport_only else 'false'}&max_nodes={max(100, min(args.max_nodes, 10000))}"
+        hierarchy, _ = request("GET", f"{server}/v2/pages/{page_id}/hierarchy?{query}", headers={"X-Session-Id": session_id})
+        print(hierarchy, end="")
+    finally:
+        request("DELETE", f"{server}/v2/sessions/{session_id}", headers={"X-Session-Id": session_id})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

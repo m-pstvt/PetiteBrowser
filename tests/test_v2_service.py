@@ -29,6 +29,9 @@ class FakeV2Browser:
         long_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty thirty-one thirty-two thirty-three thirty-four thirty-five thirty-six thirty-seven thirty-eight thirty-nine forty forty-one forty-two"
         return [{"tag": "h1", "level": 1, "text": "Products"}, {"tag": "p", "level": None, "text": long_text}]
 
+    async def dom_hierarchy(self, *, viewport_only=False, max_nodes=2000):
+        return {"tag": "main", "role": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600], "children": [{"tag": "article", "role": "", "label": "Lamp", "text": "", "state": "visible", "rect": [10, 10, 300, 200], "children": [{"tag": "span", "role": "", "label": "", "text": "£39", "state": "visible", "rect": [20, 40, 50, 20], "children": []}]}]}
+
     async def visible_links(self):
         return [{"label": "View", "href": "https://example.test/product"}]
 
@@ -60,4 +63,17 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "six seven eight" in selected
     assert "[text:t1; words:5-7/42]" in selected
     assert "application/json" not in output
+    run(service.close_all())
+
+
+def test_v2_service_hierarchy_preserves_nested_dom_nodes():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    output = run(service.hierarchy(session.id, session.page.id))
+
+    assert "- `main` role:main" in output
+    assert "  - `article`" in output
+    assert "    - `span`" in output
+    assert "£39" in output
     run(service.close_all())

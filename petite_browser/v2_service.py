@@ -226,6 +226,32 @@ class V2SessionService:
             lines.append(f"**Source:** {media['source']}")
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def _hierarchy_lines(node: dict[str, Any], depth: int = 0) -> list[str]:
+        tag = node.get("tag", "node")
+        role = f" role:{node['role']}" if node.get("role") else ""
+        label = node.get("label") or node.get("text") or ""
+        text = node.get("text", "")
+        if label and text and label.casefold() != text.casefold():
+            label = f"{label}: {text}"
+        state = node.get("state", "unknown")
+        rect = node.get("rect") or [0, 0, 0, 0]
+        line = f"{'  ' * depth}- `{tag}`{role} [{state}; x:{rect[0]}, y:{rect[1]}, w:{rect[2]}, h:{rect[3]}]"
+        if label:
+            line += f" {label[:240]}"
+        lines = [line]
+        for child in node.get("children", []):
+            lines.extend(V2SessionService._hierarchy_lines(child, depth + 1))
+        return lines
+
+    async def hierarchy(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
+        session = await self.get(session_id, page_id)
+        tree = await session.browser.dom_hierarchy(viewport_only=viewport_only, max_nodes=max_nodes)
+        scope = "viewport" if viewport_only else "page"
+        lines = [f"# {session.page.title} — {scope} hierarchy", "", f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]", ""]
+        lines.extend(self._hierarchy_lines(tree))
+        return "\n".join(lines) + "\n"
+
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)
         try:
