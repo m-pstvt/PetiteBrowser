@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .browser import BrowserSession, Viewport
+from .page_map import PageMap, PageMapBlock, PageMapItem, item_details
 from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page, word_excerpt
 
 V2_SESSION_TTL = timedelta(minutes=5)
@@ -36,6 +37,7 @@ class V2Page:
     controls: dict[str, dict[str, str]] = field(default_factory=dict)
     forms: dict[str, dict[str, Any]] = field(default_factory=dict)
     control_groups: list[ControlGroup] = field(default_factory=list)
+    page_map: PageMap = field(default_factory=PageMap)
 
 
 @dataclass
@@ -50,6 +52,7 @@ class V2Session:
     next_item: int = 1
     next_text: int = 1
     next_media: int = 1
+    next_expand: int = 1
 
 
 class V2SessionService:
@@ -83,33 +86,37 @@ class V2SessionService:
 
         blocks: list[RepeatingBlock] = []
         control_groups: list[ControlGroup] = []
-        for raw in await browser.visible_repeating_blocks():
+        page_map = PageMap()
+        href_ids = {href: link_id for link_id, href in link_map.items()}
+        for raw in await browser.page_map_blocks():
             block_id = f"g{session.next_block}"
             session.next_block += 1
             if raw.get("kind") in {"options", "menu"}:
-                options = [item.get("label", "") for item in raw.get("items", []) if item.get("label")]
+                options = [item.get("label", "") for item in raw.get("items", []) if item.get("label") and item.get("state") == "visible"]
                 control_groups.append(ControlGroup(block_id, raw.get("label") or ("Menu" if raw.get("kind") == "menu" else "Filters"), options, raw["kind"]))
                 continue
-            items: list[dict[str, Any]] = []
+            map_items: list[PageMapItem] = []
             for raw_item in raw.get("items", []):
-                item = {"id": f"i{session.next_item}", "label": raw_item.get("label", "")}
+                item_id = f"i{session.next_item}"
                 session.next_item += 1
-                fields = raw_item.get("fields", [])
-                if "price" in fields:
-                    item["price"] = next((part for part in raw_item.get("text", "").split(" ") if any(symbol in part for symbol in "$£€")), "")
-                if "rating" in fields:
-                    item["rating"] = "rating"
-                if "availability" in fields:
-                    item["availability"] = "availability"
                 actions = []
                 for action in raw_item.get("actions", []):
-                    action_id = next((candidate for candidate, label in labels.items() if label.casefold() == action.get("label", "").casefold()), None)
+                    action_id = href_ids.get(action.get("href", "")) or next((candidate for candidate, label in labels.items() if label.casefold() == action.get("label", "").casefold()), None)
                     if action_id:
                         actions.append({"id": action_id, "label": action["label"]})
-                if actions:
-                    item["actions"] = actions
-                items.append(item)
-            blocks.append(RepeatingBlock(block_id, raw.get("label") or "Repeated items", int(raw.get("count", len(items))), raw.get("fields", []), items, None))
+                rect = tuple(raw_item.get("rect", [0, 0, 0, 0]))
+                map_items.append(PageMapItem(item_id, block_id, raw_item.get("label", ""), raw_item.get("text", ""), raw_item.get("state", "offscreen"), raw_item.get("fields", []), rect, actions))
+            expand_id = None
+            if any(not item.visible for item in map_items):
+                expand_id = f"x{session.next_expand}"
+                session.next_expand += 1
+            map_block = PageMapBlock(block_id, raw.get("kind", "repeating_block"), raw.get("label") or "Repeated items", raw.get("fields", []), map_items, expand_id)
+            page_map.add_block(map_block)
+            visible_items = [item_details(item) for item in map_block.visible_items]
+            deferred_index = []
+            if map_block.kind == "repeating_block" and "price" in map_block.fields and map_block.count <= 100:
+                deferred_index = [(item.id, item.label) for item in map_block.deferred_items]
+            blocks.append(RepeatingBlock(block_id, map_block.label, map_block.count, map_block.fields, visible_items, expand_id, deferred_index))
 
         sections: list[dict[str, str]] = []
         current: dict[str, str] | None = None
@@ -136,7 +143,7 @@ class V2SessionService:
             media_id = f"m{session.next_media}"
             session.next_media += 1
             media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
-        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups)
+        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map)
 
     def _markdown(self, session: V2Session) -> str:
         media_ids = list(session.page.media)
@@ -196,14 +203,37 @@ class V2SessionService:
 
     async def expand(self, session_id: str, page_id: str, handle_id: str, *, offset: int = 0, limit: int = 10) -> str:
         session = await self.get(session_id, page_id)
-        block = next((block for block in session.page.blocks if block.id == handle_id), None)
+        block = session.page.page_map.block_for_expansion(handle_id)
         if block is None:
             raise KeyError("UNKNOWN_ELEMENT_ID")
         items = block.items[offset:offset + min(limit, 50)]
-        result = RepeatingBlock(block.id, block.label, block.count, block.fields, items,
-                                f"x{offset + len(items)}" if offset + len(items) < block.count else None)
+        result = RepeatingBlock(block.id, block.label, block.count, block.fields,
+                                [item_details(item) for item in items],
+                                handle_id if offset + len(items) < block.count else None)
         return serialize_page(title=block.label, session_id=session.id, page_id=session.page.id, revision=session.revision,
                               expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(), blocks=[result])
+
+    async def items(self, session_id: str, page_id: str, item_ids: list[str]) -> str:
+        session = await self.get(session_id, page_id)
+        if not item_ids or len(item_ids) > 20:
+            raise ValueError("item request must contain 1-20 IDs")
+        lines: list[str] = []
+        for item_id in item_ids:
+            try:
+                item = session.page.page_map.items[item_id]
+            except KeyError as error:
+                raise KeyError("UNKNOWN_ELEMENT_ID") from error
+            block = session.page.page_map.blocks[item.block_id]
+            details = item_details(item)
+            lines.extend((f"## {item.label} [item:{item.id}; block:{block.id}]", ""))
+            for key in ("price", "rating", "availability"):
+                if details.get(key):
+                    lines.append(f"- {key.title()}: {details[key]}")
+            for action in details.get("actions", []):
+                lines.append(f"- {action['label']} [link:{action['id']}]")
+            if len(lines) and lines[-1] != "":
+                lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
 
     async def text_range(self, session_id: str, page_id: str, text_id: str, *, start_word: int = 0, word_count: int = 100) -> str:
         session = await self.get(session_id, page_id)

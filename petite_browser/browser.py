@@ -160,6 +160,61 @@ class BrowserSession:
             return [...groups.values()].filter(block => block.fields.length || block.items.length >= 2).slice(0, 20);
         }""")
 
+    async def page_map_blocks(self, *, max_items: int = 100) -> list[dict[str, Any]]:
+        """Discover repeated blocks across the full DOM and mark viewport state."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""maxItems => {
+            const text = element => (element.innerText || '').replace(/\s+/g, ' ').trim();
+            const stateOf = element => {
+                const box = element.getBoundingClientRect(); const style = getComputedStyle(element);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || !box.width || !box.height || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]')) return 'hidden';
+                if (element.getAttribute('aria-expanded') === 'false') return 'collapsed';
+                if (box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return 'offscreen';
+                if (element.checkVisibility) { try { if (!element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return 'hidden'; } catch (_) {} }
+                return 'visible';
+            };
+            const signature = element => `${element.tagName}:${[...element.classList].filter(name => !/active|selected|hover|focus/i.test(name)).sort().slice(0, 5).join('.')}:${element.children.length}`;
+            const fieldsFor = element => {
+                const fields = new Set(); const value = text(element);
+                if (element.querySelector('[itemprop=name], h1, h2, h3, h4, h5, h6, [aria-label]')) fields.add('title');
+                if (/[$£€]\s?\d|\d[.,]\d{2}\s?(?:USD|GBP|EUR)?/i.test(value)) fields.add('price');
+                if (/\b(?:availability|in stock|out of stock)\b/i.test(value)) fields.add('availability');
+                if (/\b(?:reviews?|ratings?)\b|★|☆/.test(value)) fields.add('rating');
+                if (element.querySelector('a[href], button, [role=button]')) fields.add('actions');
+                return [...fields];
+            };
+            const candidates = [];
+            for (const parent of document.querySelectorAll('body *')) {
+                const children = [...parent.children].filter(child => stateOf(child) !== 'hidden' && text(child));
+                if (children.length < 2 || children.length > maxItems) continue;
+                const bySignature = new Map();
+                for (const child of children) { const key = signature(child); if (!bySignature.has(key)) bySignature.set(key, []); bySignature.get(key).push(child); }
+                for (const [key, items] of bySignature) {
+                    if (items.length < 2) continue;
+                    const isControlGroup = items.every(item => item.matches('button, [role=button], label, [role=checkbox], [role=menuitem]') || item.querySelector('input[type=checkbox], input[type=radio], button, [role=checkbox], [role=menuitem]'));
+                    const kind = parent.closest('nav, [role=navigation], [role=menu], [role=listbox]') ? 'menu' : (isControlGroup ? 'options' : 'repeating_block');
+                    const label = parent.getAttribute('aria-label') || parent.querySelector(':scope > h1, :scope > h2, :scope > h3')?.innerText || (parent.previousElementSibling?.innerText || '').split('\n')[0] || (kind === 'options' ? 'Filters' : 'Repeated items');
+                    const itemData = items.map(item => {
+                        const box = item.getBoundingClientRect();
+                        const rawLabel = (item.querySelector('label, [itemprop=name], h1, h2, h3, h4, h5, h6, a[href]')?.innerText || text(item)).replace(/\s+/g, ' ').trim();
+                        return {label: rawLabel.replace(/^(?:checkbox|radio)\s+button\s+\S+\s+-\s+(?:not checked|checked)\s+/i, '').slice(0, 160), text: text(item).slice(0, 500), state: stateOf(item), fields: fieldsFor(item), rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)], actions: [...item.querySelectorAll('a[href], button, [role=button]')].slice(0, 4).map(action => ({label: (action.innerText || action.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80), href: action.href || ''})).filter(action => action.label)};
+                    });
+                    const fields = [...new Set(itemData.flatMap(item => item.fields))];
+                    const box = parent.getBoundingClientRect();
+                    candidates.push({kind, label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), fields, items: itemData, rect: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)]});
+                }
+            }
+            candidates.sort((a, b) => b.items.length - a.items.length);
+            const accepted = [];
+            for (const candidate of candidates) {
+                if (accepted.some(other => other.kind === candidate.kind && other.label === candidate.label && other.items.length >= candidate.items.length)) continue;
+                accepted.push(candidate);
+                if (accepted.length >= 30) break;
+            }
+            return accepted;
+        }""", max(2, min(max_items, 100)))
+
     async def visible_media(self) -> list[dict[str, Any]]:
         """Return compact metadata for media visible in the initial viewport."""
         if self.page is None:

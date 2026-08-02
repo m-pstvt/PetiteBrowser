@@ -19,6 +19,7 @@ class RepeatingBlock:
     fields: list[str]
     items: list[dict[str, Any]] = field(default_factory=list)
     expand: str | None = None
+    deferred_index: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -66,6 +67,8 @@ def serialize_block(block: RepeatingBlock) -> str:
         lines.append(f"- {line}")
     if block.expand:
         lines.extend(("", _handle("expand", block.expand, remaining=max(0, block.count - len(block.items)))))
+    if block.deferred_index:
+        lines.extend(("", "More: " + " · ".join(f"{item_id} {label}" for item_id, label in block.deferred_index)))
     return "\n".join(lines)
 
 

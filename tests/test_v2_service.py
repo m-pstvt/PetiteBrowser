@@ -38,6 +38,12 @@ class FakeV2Browser:
     async def visible_repeating_blocks(self):
         return [{"label": "Products", "count": 2, "fields": ["title", "price", "actions"], "items": [{"label": "Book", "text": "Book £10", "fields": ["title", "price"], "actions": []}]}]
 
+    async def page_map_blocks(self):
+        return [{"kind": "repeating_block", "label": "Products", "fields": ["title", "price", "actions"], "items": [
+            {"label": "Book", "text": "Book £10", "state": "visible", "fields": ["title", "price"], "rect": [0, 0, 100, 100], "actions": []},
+            {"label": "Notebook", "text": "Notebook £15", "state": "offscreen", "fields": ["title", "price"], "rect": [0, 1900, 100, 100], "actions": []},
+        ]}]
+
     async def visible_media(self):
         return [{"type": "img", "alt": "Cover", "source": "https://example.test/cover.jpg", "width": 100, "height": 100}]
 
@@ -57,6 +63,12 @@ def test_v2_service_creates_markdown_without_ocr():
 
     assert "[block:g1; items:2; fields:title,price,actions]" in output
     assert "Book — £10" in output
+    assert "More: i2 Notebook" in output
+    recalled = run(service.items(session.id, session.page.id, ["i2"]))
+    assert "## Notebook [item:i2; block:g1]" in recalled
+    assert "Price: £15" in recalled
+    expanded = run(service.expand(session.id, session.page.id, "x1"))
+    assert "Notebook — £15" in expanded
     assert "[media:m1]" in output
     assert "one two three four five… [text:t1; words:42]" in output
     selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))

@@ -37,6 +37,10 @@ class FormSubmitInput(BaseModel):
     confirm: bool = False
 
 
+class ItemQueryInput(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=20)
+
+
 def outline_markdown(result: dict) -> str:
     """Format the compact API outline used by terminal clients."""
     lines = [f"# {result['title']}"]
@@ -255,6 +259,19 @@ def create_app(service: SessionService | None = None) -> FastAPI:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
         except KeyError as error:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.post("/v2/pages/{page_id}/items", response_class=PlainTextResponse)
+    async def v2_items(page_id: str, payload: ItemQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v2_session_service.items(x_session_id, page_id, payload.ids)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_ITEM_REQUEST]") from error
 
     @app.get("/v2/pages/{page_id}/text/{text_id}", response_class=PlainTextResponse)
     async def v2_text(page_id: str, text_id: str, request: Request, start_word: int = 0, word_count: int = 100, x_session_id: str = Header(alias="X-Session-Id")):
