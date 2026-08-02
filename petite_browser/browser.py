@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 from .cookie_consent import ACCEPT_COOKIES_SCRIPT
 
@@ -76,6 +77,140 @@ class BrowserSession:
             return not await target.is_visible()
         except Exception:
             return False
+
+    async def dismiss_transient_overlays(self) -> dict[str, bool]:
+        """Dismiss unambiguous cookie or newsletter close controls for v2."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        dismissed = {"cookie": await self.dismiss_cookie_consent(), "newsletter": False}
+        try:
+            dialogs = self.page.locator('[role="dialog"], [aria-modal="true"]')
+            for index in range(await dialogs.count()):
+                dialog = dialogs.nth(index)
+                if not await dialog.is_visible():
+                    continue
+                context = (await dialog.inner_text()).casefold()
+                if not re.search(r"newsletter|subscribe|sign up|email updates|join our list", context):
+                    continue
+                close = dialog.get_by_role("button", name=re.compile(r"^(close|no thanks|not now|dismiss|×|x)$", re.IGNORECASE)).first
+                if not await close.is_visible():
+                    close = dialog.locator('[aria-label="Close" i], [data-dismiss="modal"], .close, button[title="Close" i]').first
+                if not await close.is_visible():
+                    continue
+                await close.click(timeout=3_000)
+                await self.page.wait_for_timeout(150)
+                if not await dialog.is_visible():
+                    dismissed["newsletter"] = True
+        except Exception:
+            return dismissed
+        return dismissed
+
+    async def visible_repeating_blocks(self) -> list[dict[str, Any]]:
+        """Detect repeated visible card/grid/row siblings in the DOM."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const visible = element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || !box.width || !box.height || box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return false;
+                if (element.checkVisibility) { try { if (!element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false; } catch (_) {} }
+                return true;
+            };
+            const text = element => (element.innerText || '').replace(/\s+/g, ' ').trim();
+            const signature = element => {
+                const classes = [...element.classList].filter(name => !/active|selected|hover|focus/i.test(name)).sort().slice(0, 5);
+                return `${element.tagName}:${classes.join('.')}:${element.children.length}`;
+            };
+            const fieldNames = element => {
+                const fields = new Set();
+                if (element.querySelector('[itemprop=name], h1, h2, h3, h4, h5, h6, [aria-label]')) fields.add('title');
+                if (/[$£€]\s?\d|\d[.,]\d{2}\s?(?:USD|GBP|EUR)?/i.test(text(element))) fields.add('price');
+                if (/\b(?:availability|in stock|out of stock)\b/i.test(text(element))) fields.add('availability');
+                if (/\b(?:reviews?|ratings?)\b|★|☆/.test(text(element))) fields.add('rating');
+                if (element.querySelector('a[href], button, [role=button]')) fields.add('actions');
+                return [...fields];
+            };
+            const groups = new Map();
+            for (const parent of document.querySelectorAll('body *')) {
+                const children = [...parent.children].filter(child => visible(child) && text(child));
+                if (children.length < 2 || children.length > 100) continue;
+                const bySignature = new Map();
+                for (const child of children) { const key = signature(child); if (!bySignature.has(key)) bySignature.set(key, []); bySignature.get(key).push(child); }
+                for (const [key, items] of bySignature) {
+                    if (items.length < 2) continue;
+                    const sample = items[0];
+                    const all = [...parent.children].filter(child => signature(child) === key && text(child));
+                    const label = parent.getAttribute('aria-label') || parent.querySelector(':scope > h1, :scope > h2, :scope > h3')?.innerText || (parent.previousElementSibling?.innerText || '').split('\n')[0] || 'Repeated items';
+                    const itemData = items.map((item, index) => ({
+                        id: `item-${index + 1}`,
+                        label: (item.querySelector('[itemprop=name], h1, h2, h3, h4, h5, h6, a[href]')?.innerText || text(item)).replace(/\s+/g, ' ').trim().slice(0, 160),
+                        text: text(item).slice(0, 300), fields: fieldNames(item),
+                        actions: [...item.querySelectorAll('a[href], button, [role=button]')].filter(visible).slice(0, 4).map((action, actionIndex) => ({id: `action-${index + 1}-${actionIndex + 1}`, label: (action.innerText || action.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80)})).filter(action => action.label)
+                    }));
+                    const fields = [...new Set(itemData.flatMap(item => item.fields))];
+                    const box = sample.getBoundingClientRect();
+                    const candidate = {label: String(label).replace(/\s+/g, ' ').trim().slice(0, 120), count: all.length, fields, items: itemData, x: Math.round(box.x), y: Math.round(box.y)};
+                    const groupKey = `${Math.round(box.x / 8)}:${Math.round(box.y / 8)}:${key}`;
+                    if (!groups.has(groupKey) || groups.get(groupKey).count < candidate.count) groups.set(groupKey, candidate);
+                }
+            }
+            return [...groups.values()].filter(block => block.fields.length || block.items.length >= 2).slice(0, 20);
+        }""")
+
+    async def visible_media(self) -> list[dict[str, Any]]:
+        """Return compact metadata for media visible in the initial viewport."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => [...document.querySelectorAll('img, video, audio, picture, iframe')].flatMap((element, index) => {
+            const box = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            if (style.display === 'none' || style.visibility === 'hidden' || !box.width || !box.height || box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return [];
+            const source = element.currentSrc || element.src || element.querySelector('source')?.src || '';
+            return [{id: `media-${index + 1}`, type: element.tagName.toLowerCase(), alt: (element.alt || element.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 200), source, width: Math.round(box.width), height: Math.round(box.height)}];
+        }).slice(0, 30)""")
+
+    async def visible_forms(self) -> list[dict[str, Any]]:
+        """Describe visible form fields without exposing their values."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const visible = element => { const box = element.getBoundingClientRect(); const style = getComputedStyle(element); return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight; };
+            return [...document.querySelectorAll('form')].filter(visible).slice(0, 20).map((form, formIndex) => {
+                const formKey = `pb-form-${formIndex}`; form.setAttribute('data-petite-browser-form', formKey);
+                const fields = [...form.querySelectorAll('input, select, textarea')].filter(element => visible(element) && element.type !== 'hidden').map((element, fieldIndex) => {
+                    const key = `${formKey}-field-${fieldIndex}`; element.setAttribute('data-petite-browser-field', key);
+                    const options = element.tagName.toLowerCase() === 'select' ? [...element.options].map((option, index) => ({id: `${key}-option-${index}`, label: option.textContent.trim(), value: option.value})) : [];
+                    return {id: `i${fieldIndex + 1}`, selector: `[data-petite-browser-field="${key}"]`, label: element.getAttribute('aria-label') || element.labels?.[0]?.innerText?.trim() || element.name || element.placeholder || `Field ${fieldIndex + 1}`, type: element.type || element.tagName.toLowerCase(), required: !!element.required, options};
+                });
+                const actions = [...form.querySelectorAll('button, input[type=submit], input[type=button]')].filter(visible).map((element, actionIndex) => { const key = `${formKey}-action-${actionIndex}`; element.setAttribute('data-petite-browser-action', key); return {id: `b${actionIndex + 1}`, selector: `[data-petite-browser-action="${key}"]`, label: (element.innerText || element.value || element.getAttribute('aria-label') || 'Submit').replace(/\s+/g, ' ').trim(), method: (form.method || 'get').toUpperCase()}; });
+                return {id: `form-${formIndex + 1}`, selector: `[data-petite-browser-form="${formKey}"]`, label: form.getAttribute('aria-label') || form.querySelector('legend')?.innerText?.trim() || 'Form', method: (form.method || 'get').toUpperCase(), fields, actions};
+            });
+        }""")
+
+    async def set_form_values(self, fields: list[dict[str, Any]], values: dict[str, Any]) -> None:
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        for field in fields:
+            if field["id"] not in values:
+                continue
+            locator = self.page.locator(field["selector"])
+            value = values[field["id"]]
+            if field["type"] in {"checkbox", "radio"}:
+                if bool(value):
+                    await locator.check()
+                else:
+                    await locator.uncheck()
+            elif field["type"].startswith("select"):
+                await locator.select_option(str(value))
+            else:
+                await locator.fill(str(value))
+
+    async def submit_form(self, selector: str) -> None:
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        await self.page.locator(selector).click(timeout=5_000)
+        await self.page.wait_for_timeout(250)
 
     async def rendered_html(self) -> str:
         """Return the current post-interaction DOM snapshot."""

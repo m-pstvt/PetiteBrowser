@@ -1,0 +1,275 @@
+"""DOM-first session service for the v2 Markdown API."""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from .browser import BrowserSession, Viewport
+from .markdown import rendered_html_to_markdown
+from .outline import sections_from_markdown
+from .v2_model import RepeatingBlock, first_words, serialize_page, word_excerpt
+
+V2_SESSION_TTL = timedelta(minutes=5)
+
+
+class V2SessionExpiredError(KeyError):
+    pass
+
+
+class V2ConfirmationRequiredError(RuntimeError):
+    pass
+
+
+@dataclass
+class V2Page:
+    id: str
+    url: str
+    title: str
+    markdown: str
+    blocks: list[RepeatingBlock] = field(default_factory=list)
+    sections: list[dict[str, str]] = field(default_factory=list)
+    media: dict[str, dict[str, Any]] = field(default_factory=dict)
+    links: dict[str, str] = field(default_factory=dict)
+    link_labels: dict[str, str] = field(default_factory=dict)
+    text: dict[str, str] = field(default_factory=dict)
+    controls: dict[str, dict[str, str]] = field(default_factory=dict)
+    forms: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class V2Session:
+    id: str
+    browser: Any
+    page: V2Page
+    revision: int
+    last_activity_at: datetime
+    next_link: int = 1
+    next_block: int = 1
+    next_item: int = 1
+    next_text: int = 1
+    next_media: int = 1
+
+
+class V2SessionService:
+    """Create compact, viewport-scoped pages without OCR."""
+
+    def __init__(self, *, browser_factory: Callable[..., BrowserSession] = BrowserSession,
+                 markdown_converter: Callable[..., Any] = rendered_html_to_markdown,
+                 now: Callable[[], datetime] | None = None) -> None:
+        self._browser_factory = browser_factory
+        self._markdown_converter = markdown_converter
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._sessions: dict[str, V2Session] = {}
+
+    async def _render(self, session: V2Session, url: str) -> V2Page:
+        browser = session.browser
+        html = await browser.rendered_html()
+        markdown = await self._markdown_converter(html)
+        title = await browser.title()
+        links = await browser.visible_links()
+        controls: dict[str, dict[str, str]] = {}
+        for index, control in enumerate(await browser.visible_accordion_controls(), start=1):
+            controls[f"b{index}"] = {"id": f"b{index}", "label": control["label"], "selector": control["selector"], "kind": control.get("kind", "disclosure")}
+        forms: dict[str, dict[str, Any]] = {}
+        for form in await browser.visible_forms():
+            form_id = f"f{len(forms) + 1}"
+            forms[form_id] = {**form, "id": form_id, "values": {}}
+        link_map: dict[str, str] = {}
+        labels: dict[str, str] = {}
+        for link in links:
+            link_id = f"l{session.next_link}"
+            session.next_link += 1
+            link_map[link_id] = link["href"]
+            labels[link_id] = link["label"]
+
+        blocks: list[RepeatingBlock] = []
+        for raw in await browser.visible_repeating_blocks():
+            block_id = f"g{session.next_block}"
+            session.next_block += 1
+            items: list[dict[str, Any]] = []
+            for raw_item in raw.get("items", []):
+                item = {"id": f"i{session.next_item}", "label": raw_item.get("label", "")}
+                session.next_item += 1
+                fields = raw_item.get("fields", [])
+                if "price" in fields:
+                    item["price"] = next((part for part in raw_item.get("text", "").split(" ") if any(symbol in part for symbol in "$£€")), "")
+                if "rating" in fields:
+                    item["rating"] = "rating"
+                if "availability" in fields:
+                    item["availability"] = "availability"
+                actions = []
+                for action in raw_item.get("actions", []):
+                    action_id = next((candidate for candidate, label in labels.items() if label.casefold() == action.get("label", "").casefold()), None)
+                    if action_id:
+                        actions.append({"id": action_id, "label": action["label"]})
+                if actions:
+                    item["actions"] = actions
+                items.append(item)
+            blocks.append(RepeatingBlock(block_id, raw.get("label") or "Repeated items", int(raw.get("count", len(items))), raw.get("fields", []), items, None))
+
+        sections = []
+        for index, section in enumerate(sections_from_markdown(markdown, max_sections=8), start=1):
+            sections.append({"id": f"s{index}", "kind": "section", "label": section["label"], "summary": section.get("summary", "")[:180]})
+        media: dict[str, dict[str, Any]] = {}
+        for raw_media in await browser.visible_media():
+            media_id = f"m{session.next_media}"
+            session.next_media += 1
+            media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
+        # Text handles are generated only for long, visible-looking prose in
+        # the semantic source; callers can request bounded word ranges later.
+        text_handles: dict[str, str] = {}
+        for paragraph in markdown.split("\n\n"):
+            if len(paragraph.split()) <= 40:
+                continue
+            text_id = f"t{session.next_text}"
+            session.next_text += 1
+            text_handles[text_id] = paragraph
+        return V2Page(f"p{session.revision}", url, title, markdown, blocks, sections, media, link_map, labels, text_handles, controls, forms)
+
+    def _markdown(self, session: V2Session) -> str:
+        media_ids = list(session.page.media)
+        output = serialize_page(title=session.page.title, session_id=session.id, page_id=session.page.id,
+                              revision=session.revision, expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(),
+                              blocks=session.page.blocks, sections=session.page.sections, media_ids=media_ids)
+        if session.page.controls:
+            output += "\n## Collapsed sections\n\n" + "\n".join(
+                f"- {control['label']} [control:{control_id}]"
+                for control_id, control in session.page.controls.items()
+            ) + "\n"
+        if session.page.forms:
+            output += "\n## Forms\n\n" + "\n".join(
+                f"- {form['label']} [form:{form_id}; method:{form['method']}]"
+                for form_id, form in session.page.forms.items()
+            ) + "\n"
+        return output
+
+    async def create(self, *, url: str, viewport: Viewport | None = None) -> tuple[V2Session, str]:
+        browser = self._browser_factory(viewport=viewport) if viewport else self._browser_factory()
+        try:
+            await browser.open()
+            final_url = await browser.navigate(url)
+            await browser.dismiss_transient_overlays()
+            now = self._now()
+            session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
+            session.page = await self._render(session, final_url)
+            self._sessions[session.id] = session
+            return session, self._markdown(session)
+        except Exception:
+            await browser.close()
+            raise
+
+    async def get(self, session_id: str, page_id: str | None = None) -> V2Session:
+        session = self._sessions.get(session_id)
+        if session is None or self._now() - session.last_activity_at >= V2_SESSION_TTL:
+            if session is not None:
+                await self.delete(session_id)
+            raise V2SessionExpiredError(session_id)
+        if page_id is not None and session.page.id != page_id:
+            raise ValueError("PAGE_NOT_CURRENT")
+        session.last_activity_at = self._now()
+        return session
+
+    async def follow(self, session_id: str, page_id: str, link_id: str) -> tuple[V2Session, str]:
+        session = await self.get(session_id, page_id)
+        try:
+            target = session.page.links[link_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        final_url = await session.browser.navigate(target)
+        await session.browser.dismiss_transient_overlays()
+        session.revision += 1
+        session.page = await self._render(session, final_url)
+        return session, self._markdown(session)
+
+    async def expand(self, session_id: str, page_id: str, handle_id: str, *, offset: int = 0, limit: int = 10) -> str:
+        session = await self.get(session_id, page_id)
+        block = next((block for block in session.page.blocks if block.id == handle_id), None)
+        if block is None:
+            raise KeyError("UNKNOWN_ELEMENT_ID")
+        items = block.items[offset:offset + min(limit, 50)]
+        result = RepeatingBlock(block.id, block.label, block.count, block.fields, items,
+                                f"x{offset + len(items)}" if offset + len(items) < block.count else None)
+        return serialize_page(title=block.label, session_id=session.id, page_id=session.page.id, revision=session.revision,
+                              expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(), blocks=[result])
+
+    async def text_range(self, session_id: str, page_id: str, text_id: str, *, start_word: int = 0, word_count: int = 100) -> str:
+        session = await self.get(session_id, page_id)
+        try:
+            text = session.page.text[text_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        excerpt, start, end, total = word_excerpt(text, start_word, min(word_count, 100))
+        return f"{excerpt}\n\n[text:{text_id}; words:{start}-{max(start, end - 1)}/{total}]\n"
+
+    async def media_detail(self, session_id: str, page_id: str, media_id: str) -> str:
+        session = await self.get(session_id, page_id)
+        try:
+            media = session.page.media[media_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        lines = [f"[media:{media_id}]", "", f"**Type:** {media.get('type', 'media')}",
+                 f"**Alt:** {media.get('alt') or '(none)'}", f"**Dimensions:** {media.get('width', 0)} × {media.get('height', 0)}"]
+        if media.get("source"):
+            lines.append(f"**Source:** {media['source']}")
+        return "\n".join(lines) + "\n"
+
+    async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
+        session = await self.get(session_id, page_id)
+        try:
+            control = session.page.controls[control_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        if control.get("kind") != "disclosure":
+            raise ValueError("UNAVAILABLE_ACTION")
+        await session.browser.expand_control(control["selector"])
+        session.revision += 1
+        session.page = await self._render(session, session.page.url)
+        return session, self._markdown(session)
+
+    async def form_detail(self, session_id: str, page_id: str, form_id: str) -> str:
+        session = await self.get(session_id, page_id)
+        try:
+            form = session.page.forms[form_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        lines = [f"## {form['label']} [form:{form_id}; method:{form['method']}]", ""]
+        for field in form["fields"]:
+            options = f"; options:{','.join(option['label'] for option in field['options'])}" if field.get("options") else ""
+            lines.append(f"- {field['label']} [input:{field['id']}; type:{field['type']}{'; required' if field['required'] else ''}{options}]")
+        return "\n".join(lines) + "\n"
+
+    async def patch_form(self, session_id: str, page_id: str, form_id: str, values: dict[str, Any]) -> str:
+        session = await self.get(session_id, page_id)
+        try:
+            form = session.page.forms[form_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        await session.browser.set_form_values(form["fields"], values)
+        form["values"].update(values)
+        return await self.form_detail(session_id, page_id, form_id)
+
+    async def submit_form(self, session_id: str, page_id: str, form_id: str, action_id: str, *, confirm: bool = False) -> tuple[V2Session, str]:
+        session = await self.get(session_id, page_id)
+        try:
+            form = session.page.forms[form_id]
+            action = next(action for action in form["actions"] if action["id"] == action_id)
+        except (KeyError, StopIteration) as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        if form["method"] != "GET" and not confirm:
+            raise V2ConfirmationRequiredError("CONFIRMATION_REQUIRED")
+        await session.browser.submit_form(action["selector"])
+        session.revision += 1
+        session.page = await self._render(session, session.page.url)
+        return session, self._markdown(session)
+
+    async def delete(self, session_id: str) -> None:
+        session = self._sessions.pop(session_id, None)
+        if session is not None:
+            await session.browser.close()
+
+    async def close_all(self) -> None:
+        for session_id in list(self._sessions):
+            await self.delete(session_id)
