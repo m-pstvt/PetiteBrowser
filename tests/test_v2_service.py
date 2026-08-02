@@ -26,7 +26,8 @@ class FakeV2Browser:
         return "Products"
 
     async def visible_content_atoms(self):
-        return [{"tag": "h1", "level": 1, "text": "Products"}, {"tag": "p", "level": None, "text": "A short description."}]
+        long_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty thirty-one thirty-two thirty-three thirty-four thirty-five thirty-six thirty-seven thirty-eight thirty-nine forty forty-one forty-two"
+        return [{"tag": "h1", "level": 1, "text": "Products"}, {"tag": "p", "level": None, "text": long_text}]
 
     async def visible_links(self):
         return [{"label": "View", "href": "https://example.test/product"}]
@@ -54,5 +55,9 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "[block:g1; items:2; fields:title,price,actions]" in output
     assert "Book — £10" in output
     assert "[media:m1]" in output
+    assert "one two three four five… [text:t1; words:42]" in output
+    selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))
+    assert "six seven eight" in selected
+    assert "[text:t1; words:5-7/42]" in selected
     assert "application/json" not in output
     run(service.close_all())
