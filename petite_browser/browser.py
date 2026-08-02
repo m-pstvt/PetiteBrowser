@@ -212,6 +212,30 @@ class BrowserSession:
         await self.page.locator(selector).click(timeout=5_000)
         await self.page.wait_for_timeout(250)
 
+    async def visible_content_atoms(self) -> list[dict[str, Any]]:
+        """Extract visible semantic text directly from the rendered DOM."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const visible = element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || !box.width || !box.height || box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth) return false;
+                if (element.checkVisibility) { try { if (!element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false; } catch (_) {} }
+                return true;
+            };
+            const chrome = element => element.closest('header, nav, footer, aside, [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"]');
+            const atoms = [];
+            for (const element of document.querySelectorAll('h1, h2, h3, h4, h5, h6, p, blockquote, li, dt, dd')) {
+                if (!visible(element) || chrome(element)) continue;
+                if (element.matches('p, blockquote, dt, dd') && element.closest('li')) continue;
+                const text = (element.innerText || '').replace(/\s+/g, ' ').trim();
+                if (!text) continue;
+                atoms.push({tag: element.tagName.toLowerCase(), level: /^h[1-6]$/.test(element.tagName) ? Number(element.tagName.slice(1)) : null, text: text.slice(0, 1000)});
+            }
+            return atoms;
+        }""")
+
     async def rendered_html(self) -> str:
         """Return the current post-interaction DOM snapshot."""
         if self.page is None:

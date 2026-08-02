@@ -22,11 +22,11 @@ class FakeV2Browser:
     async def dismiss_transient_overlays(self):
         return {"cookie": False, "newsletter": False}
 
-    async def rendered_html(self):
-        return "<html></html>"
-
     async def title(self):
         return "Products"
+
+    async def visible_content_atoms(self):
+        return [{"tag": "h1", "level": 1, "text": "Products"}, {"tag": "p", "level": None, "text": "A short description."}]
 
     async def visible_links(self):
         return [{"label": "View", "href": "https://example.test/product"}]
@@ -48,10 +48,7 @@ class FakeV2Browser:
 
 
 def test_v2_service_creates_markdown_without_ocr():
-    async def converter(_html):
-        return "# Products\n\nA short description."
-
-    service = V2SessionService(browser_factory=FakeV2Browser, markdown_converter=converter, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, output = run(service.create(url="https://example.test"))
 
     assert "[block:g1; items:2; fields:title,price,actions]" in output

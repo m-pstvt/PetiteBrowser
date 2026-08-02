@@ -8,8 +8,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .browser import BrowserSession, Viewport
-from .markdown import rendered_html_to_markdown
-from .outline import sections_from_markdown
 from .v2_model import RepeatingBlock, first_words, serialize_page, word_excerpt
 
 V2_SESSION_TTL = timedelta(minutes=5)
@@ -28,7 +26,7 @@ class V2Page:
     id: str
     url: str
     title: str
-    markdown: str
+    markdown: str = ""
     blocks: list[RepeatingBlock] = field(default_factory=list)
     sections: list[dict[str, str]] = field(default_factory=list)
     media: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -57,17 +55,14 @@ class V2SessionService:
     """Create compact, viewport-scoped pages without OCR."""
 
     def __init__(self, *, browser_factory: Callable[..., BrowserSession] = BrowserSession,
-                 markdown_converter: Callable[..., Any] = rendered_html_to_markdown,
                  now: Callable[[], datetime] | None = None) -> None:
         self._browser_factory = browser_factory
-        self._markdown_converter = markdown_converter
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._sessions: dict[str, V2Session] = {}
 
     async def _render(self, session: V2Session, url: str) -> V2Page:
         browser = session.browser
-        html = await browser.rendered_html()
-        markdown = await self._markdown_converter(html)
+        atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
         controls: dict[str, dict[str, str]] = {}
@@ -110,24 +105,32 @@ class V2SessionService:
                 items.append(item)
             blocks.append(RepeatingBlock(block_id, raw.get("label") or "Repeated items", int(raw.get("count", len(items))), raw.get("fields", []), items, None))
 
-        sections = []
-        for index, section in enumerate(sections_from_markdown(markdown, max_sections=8), start=1):
-            sections.append({"id": f"s{index}", "kind": "section", "label": section["label"], "summary": section.get("summary", "")[:180]})
+        sections: list[dict[str, str]] = []
+        current: dict[str, str] | None = None
+        text_handles: dict[str, str] = {}
+        for atom in atoms:
+            text = atom["text"]
+            if len(text.split()) > 40:
+                text_id = f"t{session.next_text}"
+                session.next_text += 1
+                text_handles[text_id] = text
+                text = f"{first_words(text)}… [text:{text_id}; words:{len(atom['text'].split())}]"
+            if atom.get("level"):
+                if current:
+                    sections.append(current)
+                current = {"id": f"s{len(sections) + 1}", "kind": "section", "label": text, "summary": ""}
+            elif current is None:
+                current = {"id": "s1", "kind": "section", "label": "Page content", "summary": text[:180]}
+            else:
+                current["summary"] = (current["summary"] + " " + text).strip()[:240]
+        if current:
+            sections.append(current)
         media: dict[str, dict[str, Any]] = {}
         for raw_media in await browser.visible_media():
             media_id = f"m{session.next_media}"
             session.next_media += 1
             media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
-        # Text handles are generated only for long, visible-looking prose in
-        # the semantic source; callers can request bounded word ranges later.
-        text_handles: dict[str, str] = {}
-        for paragraph in markdown.split("\n\n"):
-            if len(paragraph.split()) <= 40:
-                continue
-            text_id = f"t{session.next_text}"
-            session.next_text += 1
-            text_handles[text_id] = paragraph
-        return V2Page(f"p{session.revision}", url, title, markdown, blocks, sections, media, link_map, labels, text_handles, controls, forms)
+        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms)
 
     def _markdown(self, session: V2Session) -> str:
         media_ids = list(session.page.media)
