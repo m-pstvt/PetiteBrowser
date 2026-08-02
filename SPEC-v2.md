@@ -1,0 +1,343 @@
+# LLM Browser Layer — Product and API Specification v2
+
+**Status:** draft
+
+## 1. Purpose
+
+Return the smallest useful representation of a rendered web page to an LLM.
+The default response contains only content currently viewable in a `1440 × 1800`
+viewport, plus compact handles for content the LLM may request later.
+
+The design priorities, in order, are:
+
+1. **Proximity:** facts that belong together stay together. A product's price,
+   description, availability, and action must appear in the same item.
+2. **Clear demarcation:** preserve meaningful page, section, list, and item
+   boundaries so an LLM can tell what a fact applies to.
+3. **Briefness:** omit, summarize, or defer anything not needed to select the
+   next action.
+
+Visual ordering and heading styling are not requirements. The LLM needs
+relationships and labels, not a reproduction of the human layout.
+
+## 2. Findings from v1
+
+Keep:
+
+- Short, session-scoped URL/action IDs. They substantially reduce tokens and
+  make navigation a simple ID-based operation.
+- Menu detection and compact menu output. Expanded or repeated menu entries
+  must not dominate a page response.
+- Direct access to accordion/disclosure contents. LLMs navigate these handles
+  easily when the label and child count are exposed.
+
+Change:
+
+- Do not run OCR in the normal extraction path. Its observed latency (up to
+  eight seconds per page) is too expensive for the value it adds.
+- Do not emit a whole page, all media metadata, or expanded hidden UI by
+  default.
+- Do not flatten lists into unrelated text. Retain each item's local context.
+
+## 3. Source of truth and visibility
+
+Playwright owns browser state, interaction, and visibility decisions. The
+service creates a session with a default viewport of `1440 × 1800`, navigates,
+waits for the initial stable state, and inspects the rendered DOM.
+
+An element is **visible** only if all of the following hold:
+
+- Playwright reports it visible (`locator.is_visible()`);
+- it has a non-empty bounding box;
+- its bounding box intersects the viewport rectangle; and
+- it is not inside a collapsed, hidden, or inert ancestor.
+
+For an actionable element, use a Playwright `trial=True` click (where
+applicable) before advertising it as directly actionable. A failed trial click
+means the action is not offered as visible; it may still be represented by an
+expandable or unavailable handle with a reason.
+
+Only the initial viewport is returned by default. Content below it is retained
+in the page model as deferred content, not discarded. This avoids arbitrary
+scrolling and keeps initial responses bounded.
+
+### 3.1 Transient overlays
+
+Keep the existing verified cookie/consent-banner handling. Extend the same
+safe pattern to visible newsletter popups and other non-essential promotional
+modals: identify the dialog, choose only an unambiguous dismiss/close action
+(such as `Close`, `No thanks`, or a labelled close button), perform it, and
+verify that the dialog is hidden or detached before extraction.
+
+Do not enter an email address, opt in, subscribe, accept marketing, or make any
+other promotional choice on the user's behalf. If no unambiguous dismiss action
+exists, retain the overlay as a compact dialog/control atom and continue only
+when the underlying page is otherwise accessible.
+
+OCR is optional diagnostic tooling only. It must not block a response, decide
+visibility, or be required for normal operation.
+
+## 4. Page model
+
+The page model is a compact tree of semantic atoms. Atoms preserve parent-child
+relationships and local proximity; their serialized order is not meaningful.
+
+| Atom | Meaning | Default representation |
+| --- | --- | --- |
+| `page` | Page title and top-level groups | title plus groups |
+| `section` | A coherent content region | label, brief text, children/handle |
+| `repeating_block` | A repeated card/grid/row pattern | shared schema, count, and item instances |
+| `list` | Related repeated content | count plus visible items |
+| `item` | One list/card/result/product | its own fields and actions together |
+| `text` | Short prose | inline text or a text handle |
+| `control` | Link, button, input, disclosure | short ID and label |
+| `media` | Image, video, document, or other asset | short media tag only |
+
+### 4.1 Proximity rules
+
+- Detect repeated DOM siblings and visually repeated cards/rows as a
+  `repeating_block` before extracting individual items. Typical examples are
+  product grids, search-result cards, hotel rows, article feeds, and comparison
+  tables.
+- A repeating block exposes the fields common to its items as a compact
+  `schema` (for example `title`, `price`, `rating`, `availability`, and
+  `actions`) and emits each visible occurrence as an `item` instance. The
+  schema is descriptive, not a requirement that every item has every field.
+- Group elements only when they have a substantially shared DOM pattern and
+  nearby repeated geometry. Do not merge visually adjacent but semantically
+  different cards. A block may contain nested repeating blocks where the DOM
+  establishes that relationship.
+- Extract repeated cards as `item` atoms before extracting their descendants.
+  Associate price, rating, availability, description, and actions with the
+  nearest containing item.
+- Never collect prices, links, or descriptions into page-wide independent
+  lists when a containing item can be identified.
+- A section handle returns that section's content; an item handle returns that
+  item's content. Handles must not return unrelated sibling content.
+- For lists, include the count and enough visible items to identify the right
+  one. Each returned item keeps its own label, summary, price-like values, and
+  actions together.
+
+### 4.2 Demarcation rules
+
+Use DOM structure, ARIA roles, labels, repeated geometry, and accessible names
+to identify groups. Headings are useful evidence but are not mandatory.
+
+- Menus, navigation, footers, dialogs, forms, and main content are separate
+  groups.
+- Every list has explicit `kind: "list"`, `label` when available, and `count`
+  when known.
+- Every item has a stable short ID and belongs to one parent list or section.
+- Accordion/disclosure content is a child of its control, never merged into
+  surrounding prose.
+
+## 5. Progressive disclosure
+
+Deferred content is represented by a short `expand` handle. It may denote:
+
+- content below the initial viewport;
+- content collapsed in the human UI;
+- a long paragraph;
+- remaining list items; or
+- media metadata.
+
+If the human page collapses content, the LLM response must also collapse it.
+The LLM expands it through the service; it does not receive hidden content as
+part of the initial payload.
+
+### 5.1 Long text
+
+For prose above the configured threshold, return the first five words and a
+text expansion handle with the full word count.
+
+```md
+Our flexible cancellation policy applies… [text:t1; words:84]
+```
+
+`t1` accepts `start_word` and `word_count`, allowing an LLM to request a
+specific excerpt rather than the entire paragraph.
+
+### 5.2 Lists
+
+Apply the same separation used for accordion content to every list. The initial
+response includes visible items only. Remaining or offscreen items have a list
+handle with a count and support pagination.
+
+Use `repeating_block` rather than a generic `list` whenever items share a card,
+grid, row, or table-record pattern. The block's label identifies the collection
+and its schema makes the repeated structure explicit to the LLM. This lets a
+caller reason about "each product" without treating every field as unrelated
+page text.
+
+```md
+## Search results [block:g1; items:48; fields:title,price,rating,availability,actions]
+
+- Trail shoes — £90 [item:i1] [link:l1 View]
+
+[expand:x1; remaining:47]
+```
+
+### 5.3 Media
+
+The page response contains only short media tags, such as `m1` and `m2`, and a
+small `media` footer (`count` and available tag IDs). Alt text, source URL,
+dimensions, and media type are retrieved only when requested. A media tag can
+be attached to its nearest item or section but never injects verbose metadata
+into the default response.
+
+## 6. API
+
+Every endpoint response, including form and session lifecycle responses, uses
+`Content-Type: text/markdown`. Responses use compact, readable Markdown and
+short bracketed handles; they do not use JSON envelopes. IDs are opaque and scoped to a session and page revision.
+Normal responses omit raw URLs; link targets are followed through their short
+IDs. Request bodies may remain JSON where field values or confirmation data are
+submitted.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /v2/sessions` | Open a URL and return its compact viewport page. |
+| `GET /v2/pages/{page_id}` | Re-read the current page in compact form. |
+| `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
+| `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
+| `GET /v2/pages/{page_id}/media/{media_id}` | Fetch one media asset's metadata. |
+| `POST /v2/pages/{page_id}/links/{link_id}/follow` | Follow a registered visible link. |
+| `POST /v2/pages/{page_id}/controls/{control_id}/expand` | Expand a rendered disclosure, then return a new revision. |
+| `GET /v2/pages/{page_id}/forms/{form_id}` | Describe a visible form. |
+| `PATCH /v2/pages/{page_id}/forms/{form_id}` | Set draft values without submitting. |
+| `POST /v2/pages/{page_id}/forms/{form_id}/submit` | Submit a draft; confirmation rules apply. |
+| `DELETE /v2/sessions/{session_id}` | Close a session. |
+
+### 6.1 Create session
+
+`POST /v2/sessions`
+
+The request may use JSON (for example, `{"url":"https://shop.example/products",
+"viewport":{"width":1440,"height":1800}}`); the response is Markdown.
+
+The default response has this shape:
+
+```md
+# Products
+
+[session:s1] [page:p1] [revision:1] [expires:2026-08-01T12:05:00Z]
+
+## Main menu [navigation:n1]
+[expand:x1]
+
+## Products [block:g1; items:48; fields:title,price,actions]
+
+- Trail shoes — £90 [item:i1] [link:l1 View]
+
+[expand:x2; remaining:47]
+
+---
+Media: [m1] [m2] [m3]
+```
+
+The heading nesting and item bullets communicate the semantic tree. Consumers
+use handles and containment, not the position of sibling blocks, to interpret
+it.
+
+### 6.2 Expand deferred content
+
+`GET /v2/pages/p1/expand/x2?offset=1&limit=10`
+
+Returns only the requested object's direct content in Markdown. Its opening
+line carries its compact handle, parent handle, and range; a continuation uses
+`[expand:x1; next:11]`. It must preserve item-local fields and actions.
+
+### 6.3 Read long text
+
+`GET /v2/pages/p1/text/t1?start_word=20&word_count=40`
+
+Returns the requested bounded word range as prose followed by a compact range
+footer, for example `[text:t1; words:20-59/84]`. Invalid ranges are clamped to
+the text bounds. The default maximum is 100 words.
+
+### 6.4 Media details
+
+`GET /v2/pages/p1/media/m1`
+
+Returns a compact Markdown definition list for the media tag: type, alt text,
+source, dimensions, and parent handle, subject to normal redaction policy.
+`source` is the only media detail that may contain a raw URL.
+
+## 7. Extraction pipeline
+
+1. Validate the URL, create an isolated persistent Playwright context, and
+   navigate.
+2. Handle an unambiguous visible consent banner or non-essential newsletter
+   popup, if applicable, and verify the dialog is hidden or detached. Never
+   submit an email address or opt in to marketing.
+3. Read DOM, accessibility, computed visibility, viewport bounding boxes, and
+   actionability trial results.
+4. Mark visible, below-viewport, collapsed, hidden, and uncertain elements.
+5. Remove or compact boilerplate: menus, repeated navigation, footers, cookie
+   controls, and repeated page chrome. Retain each as an explicitly labelled
+   group/handle when it may be useful.
+6. Build the semantic atom tree, detecting sections, repeating blocks, lists,
+   items, actions, long text, and media. Attach descendants to their nearest
+   meaningful parent.
+7. Register compact IDs and serialize only the viewport-visible compact tree as
+   Markdown.
+8. On navigation or expansion, increment the page revision and rebuild the
+   affected model from the retained browser context.
+
+Crawl4AI Markdown remains an optional semantic aid and fallback for difficult
+DOMs. It must be reconciled with the DOM model and cannot cause hidden content
+to appear in the default response.
+
+## 8. Interaction and safety
+
+Sessions expire after five minutes of inactivity. ID lookup after expiry returns
+`410 SESSION_EXPIRED`. IDs from another page revision return
+`409 PAGE_NOT_CURRENT`.
+
+Errors also use compact Markdown, beginning with a machine-readable handle such
+as `[error:SESSION_EXPIRED; retryable:false]`, followed by one concise
+explanation and any safe next-action handle. Required codes include
+`UNKNOWN_ELEMENT_ID`, `ELEMENT_NOT_VISIBLE`, `UNAVAILABLE_ACTION`,
+`PAGE_NOT_CURRENT`, `SESSION_EXPIRED`, and `CONFIRMATION_REQUIRED`.
+
+Form submissions that are POST, destructive, transactional, or otherwise
+irreversible require a second call with `confirm: true`. Logs and normal
+payloads redact credentials, payment data, tokens, hidden inputs, and sensitive
+query parameters.
+
+## 9. Acceptance criteria
+
+1. Initial `1440 × 1800` responses contain no content solely below the
+   viewport, except a compact expansion handle.
+2. A product card returns its price and actions with that product, never with a
+   different product or in a detached price list.
+3. A collapsed human accordion is absent from normal content and retrievable by
+   its labelled handle.
+4. An unambiguous newsletter-popup close action is verified before extraction;
+   the service never enters an email address or opts in to marketing.
+5. A long paragraph initially uses a five-word preview, word count, and text
+   handle; the caller can fetch any bounded word range.
+6. A long list has a labelled count, visible item atoms, and paginated deferred
+   items.
+7. A product grid or repeated result row is represented as one
+   `repeating_block` with an explicit shared schema and item-local values;
+   visually adjacent non-matching cards are not merged into it.
+8. Menus and repeated chrome are compacted without preventing navigation.
+9. Media metadata and verbose alt text are absent from the initial response and
+   available through tagged media lookups.
+10. Normal page extraction has no OCR dependency or OCR wait.
+11. Every endpoint response, including errors and form/session lifecycle
+   responses, is compact Markdown rather than a JSON envelope.
+12. Default output reduces tokens while retaining all visible actionable,
+   trial-clickable controls and their accessible labels.
+
+## 10. Delivery order
+
+1. Replace OCR-based visibility filtering with Playwright visibility, bounding
+   boxes, viewport intersection, and trial-click checks.
+2. Implement the atom tree, repeated-card/grid detection, and
+   proximity-preserving list/item extraction.
+3. Add generic deferred handles, word-range text retrieval, and list pagination.
+4. Add compact media tags and media lookup.
+5. Update the interactive client and tests; measure task completion and
+   response-token reduction on the existing representative corpus.
