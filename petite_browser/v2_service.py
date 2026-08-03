@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import re
+from urllib.parse import unquote, urlparse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -393,7 +394,40 @@ class V2SessionService:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
-            candidates: list[tuple[int, int, str]] = []
+            candidates: list[tuple[int, float, int, str]] = []
+
+            def heading_text(current: dict[str, Any]) -> str:
+                tag = current.get("sourceTag") or current.get("tag") or ""
+                if re.fullmatch(r"h[1-6]", tag):
+                    values = local_values(current)
+                    return values[0] if values else ""
+                for child in current.get("children", []):
+                    found = heading_text(child)
+                    if found:
+                        return found
+                return ""
+
+            card_title = heading_text(node) or (local_values(node)[0] if local_values(node) else "")
+
+            def similarity(left: str, right: str) -> float:
+                left = re.sub(r"[^a-z0-9]+", "", left.casefold())[:180]
+                right = re.sub(r"[^a-z0-9]+", "", right.casefold())[:180]
+                if not left or not right:
+                    return 0.0
+                if left in right or right in left:
+                    return min(len(left), len(right)) / max(len(left), len(right))
+                previous = list(range(len(right) + 1))
+                for index, character in enumerate(left, start=1):
+                    current = [index]
+                    for other_index, other in enumerate(right, start=1):
+                        current.append(min(current[-1] + 1, previous[other_index] + 1, previous[other_index - 1] + (character != other)))
+                    previous = current
+                return 1 - previous[-1] / max(len(left), len(right))
+
+            def link_hint(link_id: str, value: str) -> str:
+                href = session.page.links.get(link_id, "")
+                path = unquote(urlparse(href).path).replace("-", " ").replace("_", " ")
+                return " ".join((value, session.page.link_labels.get(link_id, ""), path))
 
             def visit(current: dict[str, Any], inside_heading: bool = False) -> None:
                 link_id = current.get("link_id")
@@ -407,12 +441,12 @@ class V2SessionService:
                     # A headline is the card's primary action. BBC-style
                     # cards also include category and attribution links, so a
                     # heading-associated link must outrank those by position.
-                    candidates.append((1 if is_heading else 0, len(value) or 1, link_id))
+                    candidates.append((1 if is_heading else 0, similarity(card_title, link_hint(link_id, value)), len(value) or 1, link_id))
                 for child in current.get("children", []):
                     visit(child, is_heading)
 
             visit(node)
-            return max(candidates, default=(0, 0, ""))[2] or None
+            return max(candidates, default=(0, 0.0, 0, ""))[3] or None
 
         def table_rows(node: dict[str, Any]) -> list[list[str]]:
             rows: list[list[str]] = []
@@ -483,6 +517,13 @@ class V2SessionService:
 
         lines = [f"# {session.page.title}", "", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
         emitted: set[tuple[int, int, int, int]] = set()
+        emitted_links: set[str] = set()
+
+        def link_suffix(link_id: str | None) -> str:
+            if not link_id or link_id in emitted_links:
+                return ""
+            emitted_links.add(link_id)
+            return f" [link:{link_id}]"
 
         def event_position(value: dict[str, Any]) -> tuple[int, int]:
             rect = value.get("rect") or [0, 0, 0, 0]
@@ -541,7 +582,7 @@ class V2SessionService:
                     values = [compact(value) for value in local_values(children[child_index])]
                     if values:
                         link = primary_link_id(children[child_index])
-                        suffix = f" [link:{link}]" if link else ""
+                        suffix = link_suffix(link)
                         lines.append(f"{'  ' * (depth + 1)}- {' · '.join(values)}{suffix}")
                 remaining = repeat["items"] - min(repeat["items"], max_items)
                 if remaining:
@@ -588,7 +629,7 @@ class V2SessionService:
                 value = ""
             if value and (structural or not node.get("children")):
                 link = node.get("link_id")
-                suffix = f" [link:{link}]" if link else ""
+                suffix = link_suffix(link)
                 lines.append(f"{'  ' * depth}- {compact(value)}{suffix}")
                 depth += 1 if node.get("children") and structural else 0
                 # A paragraph's inline anchors are part of its prose, not
