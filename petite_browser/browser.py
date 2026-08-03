@@ -558,7 +558,8 @@ class BrowserSession:
                 const key = `pb-control-${index}`;
                 const landmark = control.closest("footer, [role=contentinfo]") ? "footer" : (control.closest("nav, header, [role=navigation]") ? "nav" : "");
                 control.setAttribute("data-petite-browser-control", key);
-                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, href: control.href || "", raw_href: rawHref, kind}];
+                const inContent = !!control.closest('main, article, [role="main"]');
+                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, href: control.href || "", raw_href: rawHref, kind}];
             })""",
         )
 

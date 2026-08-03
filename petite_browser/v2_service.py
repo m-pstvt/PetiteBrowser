@@ -71,8 +71,11 @@ class V2SessionService:
         title = await browser.title()
         links = await browser.visible_links()
         controls: dict[str, dict[str, str]] = {}
-        for index, control in enumerate(await browser.visible_accordion_controls(), start=1):
-            controls[f"b{index}"] = {"id": f"b{index}", "label": control["label"], "selector": control["selector"], "kind": control.get("kind", "disclosure")}
+        for control in await browser.sampled_accordion_controls():
+            if not control.get("in_content", True) or control.get("landmark") in {"nav", "footer"}:
+                continue
+            control_id = f"b{len(controls) + 1}"
+            controls[control_id] = {"id": control_id, "label": control["label"], "selector": control["selector"], "kind": control.get("kind", "disclosure")}
         forms: dict[str, dict[str, Any]] = {}
         for form in await browser.visible_forms():
             form_id = f"f{len(forms) + 1}"
@@ -438,6 +441,9 @@ class V2SessionService:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         if control.get("kind") != "disclosure":
             raise ValueError("UNAVAILABLE_ACTION")
+        text = await session.browser.disclosure_text(control["selector"])
+        if text:
+            return session, f"## {control['label']} [control:{control_id}]\n\n{text}\n"
         await session.browser.expand_control(control["selector"])
         session.revision += 1
         session.page = await self._render(session, session.page.url)

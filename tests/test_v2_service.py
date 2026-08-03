@@ -58,6 +58,12 @@ class FakeV2Browser:
     async def visible_accordion_controls(self):
         return []
 
+    async def sampled_accordion_controls(self):
+        return [{"label": "Dimensions", "selector": "[data-control=dimensions]", "kind": "disclosure"}]
+
+    async def disclosure_text(self, selector):
+        return "Width: 90cm"
+
     async def visible_forms(self):
         return []
 
@@ -84,6 +90,7 @@ def test_v2_service_creates_markdown_without_ocr():
     expanded = run(service.expand(session.id, session.page.id, "x1"))
     assert "Notebook — £15 (was £20) · New · 2 Colours" in expanded
     assert "[media:m1]" in output
+    assert "Dimensions [control:b1]" in output
     assert "one two three four five… [text:t1; words:42]" in output
     selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))
     assert "six seven eight" in selected
@@ -138,4 +145,15 @@ def test_v2_service_projection_uses_rendered_geometry_and_shortens_text():
     assert "# Products" in output
     assert "Repeated items" in output
     assert "Lamp" in output
+    run(service.close_all())
+
+
+def test_v2_service_control_returns_disclosure_content():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    _, output = run(service.expand_control(session.id, session.page.id, "b1"))
+
+    assert "## Dimensions [control:b1]" in output
+    assert "Width: 90cm" in output
     run(service.close_all())
