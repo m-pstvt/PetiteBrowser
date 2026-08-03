@@ -393,21 +393,26 @@ class V2SessionService:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
-            candidates: list[tuple[int, str]] = []
+            candidates: list[tuple[int, int, str]] = []
 
-            def visit(current: dict[str, Any]) -> None:
+            def visit(current: dict[str, Any], inside_heading: bool = False) -> None:
                 link_id = current.get("link_id")
                 value = " ".join((current.get("label") or current.get("text") or "").split())
+                tag = current.get("sourceTag") or current.get("tag") or ""
+                is_heading = inside_heading or bool(re.fullmatch(r"h[1-6]", tag))
                 # Commerce cards commonly make the entire card an <a> whose
                 # title is nested in spans. Keep that wrapper link even when
                 # it has no direct text of its own.
                 if link_id:
-                    candidates.append((len(value) or 1, link_id))
+                    # A headline is the card's primary action. BBC-style
+                    # cards also include category and attribution links, so a
+                    # heading-associated link must outrank those by position.
+                    candidates.append((1 if is_heading else 0, len(value) or 1, link_id))
                 for child in current.get("children", []):
-                    visit(child)
+                    visit(child, is_heading)
 
             visit(node)
-            return max(candidates, default=(0, ""))[1] or None
+            return max(candidates, default=(0, 0, ""))[2] or None
 
         def table_rows(node: dict[str, Any]) -> list[list[str]]:
             rows: list[list[str]] = []
