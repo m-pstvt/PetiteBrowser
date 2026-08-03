@@ -575,7 +575,8 @@ class BrowserSession:
             "button, a[href], summary, [role=button], [aria-expanded], [aria-controls], [data-accordion-trigger], [data-testid*=accordion i], [data-test*=accordion i]",
             """controls => controls.flatMap((control, index) => {
                 const box = control.getBoundingClientRect();
-                const label = (control.innerText || control.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+                const heading = control.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > summary');
+                const label = (heading?.innerText || control.innerText || control.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
                 const expanded = control.getAttribute("aria-expanded");
                 const rawHref = control.getAttribute("href") || "";
                 const role = control.getAttribute("role") || "";
