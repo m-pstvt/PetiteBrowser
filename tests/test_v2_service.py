@@ -230,3 +230,23 @@ def test_v2_projection_merges_adjacent_paragraphs_before_shortening():
     assert "one two three four five… [t1;w:20]" in output
     assert "\n- eleven twelve" not in output
     run(service.close_all())
+
+
+def test_v2_projection_does_not_flatten_repeated_article_sections():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    section = lambda heading, subheading: {
+        "tag": "group", "sourceTag": "div", "label": "", "text": "", "state": "visible", "rect": [0, 0, 700, 300], "children": [
+            {"tag": "h2", "sourceTag": "h2", "label": "", "text": heading, "state": "visible", "rect": [0, 0, 500, 30], "children": []},
+            {"tag": "p", "sourceTag": "p", "label": "", "text": "one two three four five six seven eight nine ten eleven twelve thirteen", "state": "visible", "rect": [0, 40, 500, 40], "children": []},
+            {"tag": "h3", "sourceTag": "h3", "label": "", "text": subheading, "state": "visible", "rect": [0, 90, 500, 30], "children": []},
+        ],
+    }
+    session.page.geometry = {"tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 900], "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["image", "heading", "text"]}, "children": [section("Early life", "Family"), section("Career", "Films"), section("Other work", "Charity")]}
+
+    output = service._markdown(session)
+
+    assert "Repeated items" not in output
+    assert "Early life" in output
+    assert "Career" in output
+    run(service.close_all())

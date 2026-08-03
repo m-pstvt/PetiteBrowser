@@ -665,6 +665,21 @@ class V2SessionService:
             source_tag = node.get("sourceTag") or node.get("tag")
             repeat_is_list = source_tag in {"ul", "ol"}
             repeat_is_card_grid = bool({"image", "price"} & set(repeat.get("core", []))) if repeat else False
+            if repeat:
+                children = node.get("children", [])
+                member_indexes = repeat.get("indexes", list(range(len(children))))
+
+                def heading_count(current: dict[str, Any]) -> int:
+                    tag = current.get("sourceTag") or current.get("tag") or ""
+                    return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in current.get("children", []))
+
+                members = [children[index] for index in member_indexes if index < len(children)]
+                # Repetition must describe cards/items, not the major
+                # sections of a long article. A section with several headings
+                # or a very large fact set needs normal hierarchy traversal.
+                repeat_is_article_structure = any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members)
+                if repeat_is_article_structure:
+                    repeat = None
             if repeat and not pattern_repeat and not (repeat_is_list or repeat_is_card_grid):
                 repeat = None
             if repeat:
