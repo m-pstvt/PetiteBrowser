@@ -370,6 +370,8 @@ class BrowserSession:
             };
             const walk = element => {
                 if (++visited > maxNodes || element.matches(ignored)) return null;
+                const filterRoot = element.closest('[data-testid*="filter" i], [data-test*="filter" i], [class*="filter" i], [id*="filter" i], [aria-label*="filter" i]');
+                if (filterRoot && filterRoot !== element && !filterRoot.matches('main, [role="main"]') && filterRoot.querySelector('input, select, button, [role="checkbox"], [role="combobox"]')) return null;
                 const state = stateOf(element);
                 if (state === 'hidden' || (viewportOnly && state !== 'visible')) return null;
                 const children = [...element.children].map(walk).filter(Boolean);
@@ -381,7 +383,7 @@ class BrowserSession:
                 if (/^(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)$/.test(directText)) directText = '';
                 const tag = element.tagName.toLowerCase();
                 const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
-                const semantic = semanticTags.has(tag) || !!element.getAttribute('role');
+                const semantic = semanticTags.has(tag) || tag === 'a' || !!element.getAttribute('role');
                 if (!semantic && !directText && !label && children.length === 0) return null;
                 // Wrapper elements with a single surviving child add no visual
                 // information, so collapse them to keep the diagnostic concise.
@@ -395,7 +397,10 @@ class BrowserSession:
                     tag: semantic ? tag : 'group',
                     sourceTag: tag,
                     label: label.slice(0, 160),
-                    text: directText.slice(0, 240),
+                    // Keep the complete paragraph for its text handle. The
+                    // projector, not geometry collection, decides its brief
+                    // five-word preview.
+                    text: directText.slice(0, 12000),
                     href: tag === 'a' && !/^#cite/i.test(element.getAttribute('href') || '') ? element.href : '',
                     state,
                     rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
@@ -570,7 +575,8 @@ class BrowserSession:
                 const landmark = control.closest("footer, [role=contentinfo]") ? "footer" : (control.closest("nav, header, [role=navigation]") ? "nav" : "");
                 control.setAttribute("data-petite-browser-control", key);
                 const inContent = !!control.closest('main, article, [role="main"]');
-                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, href: control.href || "", raw_href: rawHref, kind, rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)]}];
+                const filterContext = !!control.closest('[data-testid*="filter" i], [data-test*="filter" i], [class*="filter" i], [id*="filter" i], [aria-label*="filter" i]');
+                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, filter_context: filterContext, href: control.href || "", raw_href: rawHref, kind, rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)]}];
             })""",
         )
 

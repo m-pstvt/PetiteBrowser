@@ -75,7 +75,7 @@ class V2SessionService:
         links = await browser.visible_links()
         controls: dict[str, dict[str, Any]] = {}
         for control in await browser.sampled_accordion_controls():
-            if (not control.get("in_content", True) or control.get("landmark") in {"nav", "footer"}
+            if (not control.get("in_content", True) or control.get("filter_context") or control.get("landmark") in {"nav", "footer"}
                     or control.get("href") or control.get("raw_href")):
                 continue
             control_id = f"b{len(controls) + 1}"
@@ -398,8 +398,11 @@ class V2SessionService:
             def visit(current: dict[str, Any]) -> None:
                 link_id = current.get("link_id")
                 value = " ".join((current.get("label") or current.get("text") or "").split())
-                if link_id and value:
-                    candidates.append((len(value), link_id))
+                # Commerce cards commonly make the entire card an <a> whose
+                # title is nested in spans. Keep that wrapper link even when
+                # it has no direct text of its own.
+                if link_id:
+                    candidates.append((len(value) or 1, link_id))
                 for child in current.get("children", []):
                     visit(child)
 
@@ -458,6 +461,21 @@ class V2SessionService:
         for control_id, control in session.page.controls.items():
             control_owners.setdefault(id(owner_for(control)), []).append((control_id, control))
 
+        # A search filter sidebar is often visually inside <main>, rather than
+        # an <aside>. Treat a dense cluster of disclosures in the left third
+        # of the content map as interaction chrome. This is intentionally
+        # conditional: prose pages and product accordions do not match it.
+        root_rect = tree.get("rect") or [0, 0, 0, 0]
+        root_left, _, root_width, _ = (list(root_rect) + [0, 0, 0, 0])[:4]
+        left_limit = root_left + root_width * 0.34
+        left_controls = [
+            control for control in session.page.controls.values()
+            if (control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] / 2 < left_limit
+        ]
+        sidebar_edge = None
+        if len(left_controls) >= 3:
+            sidebar_edge = max((control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] for control in left_controls)
+
         lines = [f"# {session.page.title}", "", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
         emitted: set[tuple[int, int, int, int]] = set()
 
@@ -491,6 +509,8 @@ class V2SessionService:
                     emit_control(control_id, control, depth + 1)
                 return
             rect = tuple(node.get("rect", [0, 0, 0, 0]))
+            if sidebar_edge is not None and node is not tree and len(rect) >= 4 and rect[0] + rect[2] <= sidebar_edge:
+                return
             if state in {"below_viewport", "collapsed"}:
                 if rect not in emitted and local_values(node):
                     emitted.add(rect)
@@ -566,6 +586,12 @@ class V2SessionService:
                 suffix = f" [link:{link}]" if link else ""
                 lines.append(f"{'  ' * depth}- {compact(value)}{suffix}")
                 depth += 1 if node.get("children") and structural else 0
+                # A paragraph's inline anchors are part of its prose, not
+                # separate child content. Their targets remain addressable if
+                # the paragraph itself is linked, while its full text is
+                # available from the text handle.
+                if tag == "p":
+                    return
             emit_children(node, depth)
 
         emit(tree)
