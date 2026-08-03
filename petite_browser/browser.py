@@ -393,6 +393,8 @@ class BrowserSession:
                 // their document-space position for all downstream consumers.
                 children.sort((left, right) => left.rect[1] - right.rect[1] || left.rect[0] - right.rect[0] || left.rect[2] - right.rect[2]);
                 const box = element.getBoundingClientRect();
+                const nearestLink = element.closest('a[href]');
+                const href = nearestLink && !/^#cite/i.test(nearestLink.getAttribute('href') || '') ? nearestLink.href : '';
                 return {
                     tag: semantic ? tag : 'group',
                     sourceTag: tag,
@@ -401,7 +403,10 @@ class BrowserSession:
                     // projector, not geometry collection, decides its brief
                     // five-word preview.
                     text: directText.slice(0, 12000),
-                    href: tag === 'a' && !/^#cite/i.test(element.getAttribute('href') || '') ? element.href : '',
+                    // Preserve the nearest anchor on nested title spans as
+                    // well as on the <a> itself. Some result cards collapse
+                    // the anchor wrapper during geometry simplification.
+                    href,
                     state,
                     rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
                     children,

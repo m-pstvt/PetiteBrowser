@@ -365,6 +365,19 @@ class V2SessionService:
             return f"# {session.page.title}\n\nNo rendered page map is available.\n"
         text_handles: dict[str, str] = dict(session.page.text)
         by_text = {value: key for key, value in text_handles.items()}
+        # The browser-side sibling bucket is deliberately cheap. Promote a
+        # strong Python subtree pattern when a complex result card has too many
+        # optional fields for that first pass (notably Amazon search results).
+        fallback_repeats: dict[int, dict[str, Any]] = {}
+        for pattern in find_repeated_patterns(tree):
+            if pattern["items"] < 5 or pattern["confidence"] < 0.70:
+                continue
+            if not {"heading", "long_text", "price"} & set(pattern["core"]):
+                continue
+            parent_id = pattern["parent_id"]
+            previous = fallback_repeats.get(parent_id)
+            if previous is None or (pattern["items"], pattern["confidence"]) > (previous["items"], previous["confidence"]):
+                fallback_repeats[parent_id] = pattern
 
         def compact(value: str) -> str:
             value = " ".join((value or "").split())
@@ -565,11 +578,12 @@ class V2SessionService:
                 for control_id, control in control_owners.get(id(node), []):
                     emit_control(control_id, control, depth + 1)
                 return
-            repeat = node.get("repeat")
+            pattern_repeat = fallback_repeats.get(id(node))
+            repeat = node.get("repeat") or pattern_repeat
             source_tag = node.get("sourceTag") or node.get("tag")
             repeat_is_list = source_tag in {"ul", "ol"}
             repeat_is_card_grid = bool({"image", "price"} & set(repeat.get("core", []))) if repeat else False
-            if repeat and not (repeat_is_list or repeat_is_card_grid):
+            if repeat and not pattern_repeat and not (repeat_is_list or repeat_is_card_grid):
                 repeat = None
             if repeat:
                 core = ",".join(repeat.get("core", [])) or "text"

@@ -127,9 +127,11 @@ def find_repeated_patterns(tree: dict[str, Any]) -> list[dict[str, Any]]:
             confidence = sum(_similarity(member, {"node": bucket[0]["node"], "tag": bucket[0]["tag"], "leaves": core}) for member in bucket) / len(bucket)
             patterns.append({
                 "container": parent.get("sourceTag") or parent.get("tag", "group"),
+                "parent_id": id(parent),
                 "rect": parent.get("rect", [0, 0, 0, 0]),
                 "depth": depth,
                 "items": len(bucket),
+                "indexes": [member["index"] for member in bucket],
                 "core": core,
                 "optional": optional,
                 "confidence": round(confidence, 2),
