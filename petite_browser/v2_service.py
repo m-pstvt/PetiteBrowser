@@ -533,6 +533,11 @@ class V2SessionService:
                 area = node_rect[2] * node_rect[3] if len(node_rect) >= 4 else 0
                 if children and area and area < owner_area:
                     owner, owner_area = node, area
+                # A collapsed branch is projected as one deferred line. Do
+                # not attach its control to a visible descendant, because the
+                # parent will correctly suppress that descendant's output.
+                if node.get("state") in {"collapsed", "below_viewport"}:
+                    return
                 for child in children:
                     visit(child)
 
@@ -551,7 +556,8 @@ class V2SessionService:
         left_limit = root_left + root_width * 0.34
         left_controls = [
             control for control in session.page.controls.values()
-            if (control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] / 2 < left_limit
+            if control.get("kind") == "disclosure"
+            and (control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] / 2 < left_limit
         ]
         sidebar_edge = None
         if len(left_controls) >= 3:
