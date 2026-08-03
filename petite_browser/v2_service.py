@@ -72,7 +72,8 @@ class V2SessionService:
         links = await browser.visible_links()
         controls: dict[str, dict[str, str]] = {}
         for control in await browser.sampled_accordion_controls():
-            if not control.get("in_content", True) or control.get("landmark") in {"nav", "footer"}:
+            if (not control.get("in_content", True) or control.get("landmark") in {"nav", "footer"}
+                    or control.get("href") or control.get("raw_href")):
                 continue
             control_id = f"b{len(controls) + 1}"
             controls[control_id] = {"id": control_id, "label": control["label"], "selector": control["selector"], "kind": control.get("kind", "disclosure")}

@@ -151,6 +151,7 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/forms/{selection}", headers=request_headers)
             if "x-page-id" in headers:
                 page_id = headers["x-page-id"]
+            print(output, end="" if output.endswith("\n") else "\n")
         except RuntimeError as error:
             print(error)
 
