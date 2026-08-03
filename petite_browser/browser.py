@@ -386,6 +386,7 @@ class BrowserSession:
                 const box = element.getBoundingClientRect();
                 return {
                     tag: semantic ? tag : 'group',
+                    sourceTag: tag,
                     label: label.slice(0, 160),
                     text: directText.slice(0, 240),
                     state,
@@ -393,7 +394,71 @@ class BrowserSession:
                     children,
                 };
             };
-            return walk(document.body) || {tag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+            const featureProfile = node => {
+                const features = new Set();
+                const visit = current => {
+                    const value = `${current.label || ''} ${current.text || ''}`.trim();
+                    if (current.tag === 'img' || current.sourceTag === 'img') features.add('image');
+                    if (/^h[1-6]$/.test(current.sourceTag || current.tag)) features.add('heading');
+                    if (value) {
+                        if (/[$£€]\s?\d|\b(?:login to see price|from\s+\d+)/i.test(value)) features.add('price');
+                        else if (value.split(/\s+/).length > 20) features.add('long_text');
+                        else features.add('text');
+                    }
+                    current.children.forEach(visit);
+                };
+                visit(node);
+                const [,, width, height] = node.rect;
+                return {features, tag: node.sourceTag || node.tag, width, height};
+            };
+            const similarity = (left, right) => {
+                const union = new Set([...left.features, ...right.features]);
+                const shared = [...left.features].filter(feature => right.features.has(feature)).length;
+                const content = union.size ? shared / union.size : 0;
+                const shape = (Math.min(left.width, right.width) / Math.max(left.width, right.width) + Math.min(left.height, right.height) / Math.max(left.height, right.height)) / 2;
+                return 0.55 * content + 0.25 * Number(left.tag === right.tag) + 0.20 * shape;
+            };
+            const annotateRepeats = node => {
+                node.children.forEach(annotateRepeats);
+                const candidates = node.children
+                    .filter(child => child.state !== 'hidden' && child.rect[2] > 8 && child.rect[3] > 8)
+                    .map((child, index) => ({child, index, profile: featureProfile(child)}));
+                const buckets = [];
+                for (const candidate of candidates) {
+                    let best = null;
+                    let bestScore = 0;
+                    for (const bucket of buckets) {
+                        const score = similarity(candidate.profile, bucket.prototype);
+                        if (score >= 0.70 && score > bestScore) { best = bucket; bestScore = score; }
+                    }
+                    if (!best) {
+                        buckets.push({members: [candidate], prototype: candidate.profile});
+                        continue;
+                    }
+                    best.members.push(candidate);
+                    // The bucket prototype evolves with its members: optional
+                    // badges or swatches cannot define the entire block.
+                    const counts = new Map();
+                    for (const member of best.members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
+                    best.prototype = {
+                        tag: best.prototype.tag,
+                        width: best.members.reduce((sum, member) => sum + member.profile.width, 0) / best.members.length,
+                        height: best.members.reduce((sum, member) => sum + member.profile.height, 0) / best.members.length,
+                        features: new Set([...counts].filter(([, count]) => count / best.members.length >= 0.5).map(([feature]) => feature)),
+                    };
+                }
+                const repeated = buckets.filter(bucket => bucket.members.length >= 3).sort((a, b) => b.members.length - a.members.length);
+                if (!repeated.length) return;
+                const bucket = repeated[0];
+                const counts = new Map();
+                for (const member of bucket.members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
+                const core = [...counts].filter(([, count]) => count / bucket.members.length >= 0.75).map(([feature]) => feature);
+                const optional = [...counts].filter(([, count]) => count >= 2 && count / bucket.members.length < 0.75).map(([feature]) => feature);
+                node.repeat = {items: bucket.members.length, core, optional};
+            };
+            const tree = walk(document.body) || {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+            annotateRepeats(tree);
+            return tree;
         }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
 
     async def rendered_html(self) -> str:

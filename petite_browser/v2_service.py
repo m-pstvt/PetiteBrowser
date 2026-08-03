@@ -287,6 +287,10 @@ class V2SessionService:
         state = node.get("state", "unknown")
         rect = node.get("rect") or [0, 0, 0, 0]
         line = f"{'  ' * depth}- `{tag}`{role} [{state}; x:{rect[0]}, y:{rect[1]}, w:{rect[2]}, h:{rect[3]}]"
+        if repeat := node.get("repeat"):
+            core = ",".join(repeat.get("core", [])) or "content"
+            optional = f"; optional:{','.join(repeat['optional'])}" if repeat.get("optional") else ""
+            line += f" [repeating:items:{repeat.get('items', 0)}; core:{core}{optional}]"
         if label:
             line += f" {label[:240]}"
         lines = [line]

@@ -19,6 +19,7 @@ def test_humanize_geometry_keeps_tree_indentation_and_text():
   - `li` [visible; x:108, y:834, w:56, h:24]
     - `group` [visible; x:108, y:846, w:1, h:1] Attribution
     - `group` [visible; x:108, y:834, w:56, h:24] World
+  - `ul` [visible; x:108, y:900, w:466, h:28] [repeating:items:4; core:text]
 """
 
     assert humanize_geometry(raw) == """# Example — viewport content geometry
@@ -28,4 +29,5 @@ def test_humanize_geometry_keeps_tree_indentation_and_text():
   - li
     - Attribution
     - World
+  - ul [repeating:items:4; core:text]
 """

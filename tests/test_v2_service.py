@@ -33,7 +33,7 @@ class FakeV2Browser:
         return {"tag": "main", "role": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600], "children": [{"tag": "article", "role": "", "label": "Lamp", "text": "", "state": "visible", "rect": [10, 10, 300, 200], "children": [{"tag": "span", "role": "", "label": "", "text": "£39", "state": "visible", "rect": [20, 40, 50, 20], "children": []}]}]}
 
     async def content_geometry(self, *, viewport_only=False, max_nodes=2000):
-        return {"tag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600], "children": [{"tag": "group", "label": "", "text": "", "state": "visible", "rect": [10, 10, 300, 200], "children": [{"tag": "h2", "label": "", "text": "Lamp", "state": "visible", "rect": [20, 20, 100, 30], "children": []}, {"tag": "p", "label": "", "text": "£39", "state": "visible", "rect": [20, 60, 50, 20], "children": []}]}]}
+        return {"tag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600], "children": [{"tag": "group", "label": "", "text": "", "state": "visible", "rect": [10, 10, 300, 200], "repeat": {"items": 4, "core": ["image", "text", "price"], "optional": ["heading"]}, "children": [{"tag": "h2", "label": "", "text": "Lamp", "state": "visible", "rect": [20, 20, 100, 30], "children": []}, {"tag": "p", "label": "", "text": "£39", "state": "visible", "rect": [20, 60, 50, 20], "children": []}]}]}
 
     async def visible_links(self):
         return [{"label": "View", "href": "https://example.test/product"}]
@@ -114,5 +114,6 @@ def test_v2_service_geometry_omits_controls_and_uses_document_coordinates():
     assert "content geometry" in output
     assert "coordinates:document pixels" in output
     assert "- `group` [visible; x:10, y:10, w:300, h:200]" in output
+    assert "[repeating:items:4; core:image,text,price; optional:heading]" in output
     assert "Lamp" in output
     run(service.close_all())

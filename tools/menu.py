@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-_GEOMETRY_LINE = re.compile(r"^(?P<indent>\s*)- `(?P<tag>[^`]+)`(?: role:[^ ]+)? \[[^]]+\](?: (?P<text>.*))?$")
+_GEOMETRY_LINE = re.compile(r"^(?P<indent>\s*)- `(?P<tag>[^`]+)`(?: role:[^ ]+)? \[[^]]+\](?P<repeat> \[repeating:[^]]+\])?(?: (?P<text>.*))?$")
 
 
 def humanize_geometry(markdown: str) -> str:
@@ -27,6 +27,8 @@ def humanize_geometry(markdown: str) -> str:
         # A text-bearing generic wrapper is only a vehicle for its text. Keep
         # structural tags such as ul/li when they have no local text.
         label = text or match.group("tag")
+        if match.group("repeat"):
+            label += match.group("repeat")
         lines.append(f"{match.group('indent')}- {label}")
     return "\n".join(lines).rstrip() + "\n"
 
