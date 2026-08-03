@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from .browser import BrowserSession, Viewport
 from .page_map import PageMap, PageMapBlock, PageMapItem, item_details
+from .patterns import find_repeated_patterns
 from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page, word_excerpt
 
 V2_SESSION_TTL = timedelta(minutes=5)
@@ -316,6 +317,26 @@ class V2SessionService:
                  "[coordinates:document pixels; controls/navigation/overlays omitted]", ""]
         lines.extend(self._hierarchy_lines(tree))
         return "\n".join(lines) + "\n"
+
+    async def patterns(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
+        """Return approximate repeated subtree patterns discovered in geometry."""
+        session = await self.get(session_id, page_id)
+        tree = await session.browser.content_geometry(viewport_only=viewport_only, max_nodes=max_nodes)
+        scope = "viewport" if viewport_only else "page"
+        lines = [f"# {session.page.title} — {scope} repeated patterns", "",
+                 f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]", ""]
+        for index, pattern in enumerate(find_repeated_patterns(tree), start=1):
+            x, y, width, height = pattern["rect"]
+            optional = f"; optional:{','.join(pattern['optional'])}" if pattern["optional"] else ""
+            lines.extend((f"## Pattern r{index} [items:{pattern['items']}; confidence:{pattern['confidence']}; container:{pattern['container']}; x:{x}, y:{y}, w:{width}, h:{height}]",
+                          f"Core: {' → '.join(pattern['core'])}{optional}", "Samples:"))
+            for sample in pattern["samples"]:
+                preview = f" — {sample['preview']}" if sample["preview"] else ""
+                lines.append(f"- child:{sample['index']} {' → '.join(sample['leaves'])}{preview}")
+            lines.append("")
+        if len(lines) == 4:
+            lines.append("No strong repeated patterns found.")
+        return "\n".join(lines).rstrip() + "\n"
 
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)

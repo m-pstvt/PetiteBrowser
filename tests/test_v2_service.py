@@ -117,3 +117,13 @@ def test_v2_service_geometry_omits_controls_and_uses_document_coordinates():
     assert "[repeating:items:4; core:image,text,price; optional:heading]" in output
     assert "Lamp" in output
     run(service.close_all())
+
+
+def test_v2_service_patterns_reports_repeated_subtree_alignment():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    output = run(service.patterns(session.id, session.page.id))
+
+    assert "repeated patterns" in output
+    run(service.close_all())
