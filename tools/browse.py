@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, xN/expand, tN/text, mN/media, fN/form, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, xN/expand, tN/text, s words/search, mN/media, fN/form, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2) -> None:
@@ -109,6 +109,15 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
             else:
                 print("Leaving the API session to expire.", flush=True)
             return
+        if api_version == 2 and selection.startswith("s ") and selection[2:].strip():
+            print(f"Searching for {selection[2:].strip()!r} through the API…", flush=True)
+            try:
+                output, headers = await asyncio.to_thread(
+                    _get, f"{prefix}/pages/{page_id}/search?{urlencode({'query': selection[2:].strip()})}", headers={"X-Session-Id": session_id}
+                )
+            except RuntimeError as error:
+                print(error)
+            continue
         item_ids = selection.split()
         if api_version == 2 and item_ids and all(re.fullmatch(r"i\d+", item_id) for item_id in item_ids):
             print(f"Fetching {' '.join(item_ids)} through the API…", flush=True)
@@ -122,7 +131,7 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
                 print(error)
             continue
         if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
-            print("Enter a displayed lN, iN [iN…], bN, xN, tN, mN, fN ID (or q).", flush=True)
+            print("Enter a displayed lN, iN [iN…], bN, xN, tN, s words, mN, fN ID (or q).", flush=True)
             continue
         kind = selection[0]
         action = {"l": "Following", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]

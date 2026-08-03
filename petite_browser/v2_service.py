@@ -285,6 +285,35 @@ class V2SessionService:
         excerpt, start, end, total = word_excerpt(text, start_word, min(word_count, 100))
         return f"{excerpt}\n\n[text:{text_id}; words:{start}-{max(start, end - 1)}/{total}]\n"
 
+    async def text_search(self, session_id: str, page_id: str, query: str) -> str:
+        """Find compact-text handles containing a phrase in the current page."""
+        session = await self.get(session_id, page_id)
+        query = " ".join(query.split())
+        if not query or len(query) > 120:
+            raise ValueError("query must contain 1-120 characters")
+        needle = query.casefold()
+        matches = [(text_id, value) for text_id, value in session.page.text.items() if needle in value.casefold()]
+        if not matches:
+            return f"## Search: {query}\n\nNo matching text handles.\n"
+
+        def match_start(value: str) -> int:
+            position = value.casefold().find(needle)
+            return len(value[:max(0, position)].split())
+
+        if len(matches) == 1:
+            text_id, value = matches[0]
+            excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 12), 100)
+            return f"## Search: {query}\n\n{excerpt}\n\n[text:{text_id}; words:{start}-{max(start, end - 1)}/{total}]\n"
+
+        lines = [f"## Search: {query} [matches:{len(matches)}]", ""]
+        for text_id, value in matches[:20]:
+            excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 5), 20)
+            suffix = "…" if end < total else ""
+            lines.append(f"- {excerpt}{suffix} [text:{text_id}]")
+        if len(matches) > 20:
+            lines.append(f"- {len(matches) - 20} more matches")
+        return "\n".join(lines) + "\n"
+
     async def media_detail(self, session_id: str, page_id: str, media_id: str) -> str:
         session = await self.get(session_id, page_id)
         try:

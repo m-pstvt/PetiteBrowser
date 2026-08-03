@@ -370,6 +370,11 @@ class BrowserSession:
             };
             const walk = element => {
                 if (++visited > maxNodes || element.matches(ignored)) return null;
+                const enclosingLink = element.closest('a[href]');
+                const rawLink = enclosingLink?.getAttribute('href') || '';
+                const modalLink = /^javascript:/i.test(rawLink)
+                    || (rawLink.startsWith('#') && (enclosingLink?.matches('[data-modal], [data-fancybox], [aria-haspopup="dialog"]') || /^zoom$/i.test(clean(enclosingLink?.innerText))));
+                if (modalLink) return null;
                 const filterRoot = element.closest('[data-testid*="filter" i], [data-test*="filter" i], [class*="filter" i], [id*="filter" i], [aria-label*="filter" i]');
                 if (filterRoot && filterRoot !== element && !filterRoot.matches('main, [role="main"]') && filterRoot.querySelector('input, select, button, [role="checkbox"], [role="combobox"]')) return null;
                 const state = stateOf(element);
@@ -393,7 +398,7 @@ class BrowserSession:
                 // their document-space position for all downstream consumers.
                 children.sort((left, right) => left.rect[1] - right.rect[1] || left.rect[0] - right.rect[0] || left.rect[2] - right.rect[2]);
                 const box = element.getBoundingClientRect();
-                const nearestLink = element.closest('a[href]');
+                const nearestLink = enclosingLink;
                 const href = nearestLink && !/^#cite/i.test(nearestLink.getAttribute('href') || '') ? nearestLink.href : '';
                 return {
                     tag: semantic ? tag : 'group',

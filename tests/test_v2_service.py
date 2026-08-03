@@ -178,3 +178,22 @@ def test_v2_service_control_returns_disclosure_content():
     assert "## Dimensions [control:b1]" in output
     assert "Width: 90cm" in output
     run(service.close_all())
+
+
+def test_v2_text_search_returns_one_result_or_handle_choices():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.text = {
+        "t6": "Compact and stylish. Dimensions: 50 x 4.7 x 15cm.",
+        "t7": "More dimensions are available in the product manual.",
+    }
+
+    one = run(service.text_search(session.id, session.page.id, "50 x 4.7"))
+    many = run(service.text_search(session.id, session.page.id, "dimensions"))
+
+    assert "Dimensions: 50 x 4.7 x 15cm" in one
+    assert "[text:t6; words:0-8/9]" in one
+    assert "[matches:2]" in many
+    assert "[text:t6]" in many
+    assert "[text:t7]" in many
+    run(service.close_all())

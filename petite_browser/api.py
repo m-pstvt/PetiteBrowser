@@ -317,6 +317,17 @@ def create_app(service: SessionService | None = None) -> FastAPI:
         except KeyError as error:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
 
+    @app.get("/v2/pages/{page_id}/search", response_class=PlainTextResponse)
+    async def v2_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v2_session_service.text_search(x_session_id, page_id, query)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SEARCH_QUERY]") from error
+
     @app.get("/v2/pages/{page_id}/media/{media_id}", response_class=PlainTextResponse)
     async def v2_media(page_id: str, media_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
