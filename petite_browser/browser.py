@@ -346,6 +346,56 @@ class BrowserSession:
             return walk(document.body) || {tag: 'body', role: '', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
         }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
 
+    async def content_geometry(self, *, viewport_only: bool = False, max_nodes: int = 2000) -> dict[str, Any]:
+        """Return a rendered, content-only tree with document-pixel rectangles.
+
+        This is intentionally a diagnostic map rather than the v2 response. It
+        preserves visual containment while excluding human interaction chrome.
+        """
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""({viewportOnly, maxNodes}) => {
+            const semanticTags = new Set(['main', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'figure', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, nav, footer, aside, [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            let visited = 0;
+            const stateOf = element => {
+                const style = getComputedStyle(element);
+                const box = element.getBoundingClientRect();
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || !box.width || !box.height || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]')) return 'hidden';
+                if (element.getAttribute('aria-expanded') === 'false') return 'collapsed';
+                if (box.bottom <= 0) return 'above_viewport';
+                if (box.top >= innerHeight) return 'below_viewport';
+                return 'visible';
+            };
+            const walk = element => {
+                if (++visited > maxNodes || element.matches(ignored)) return null;
+                const state = stateOf(element);
+                if (state === 'hidden' || (viewportOnly && state !== 'visible')) return null;
+                const children = [...element.children].map(walk).filter(Boolean);
+                const directText = clean([...element.childNodes]
+                    .filter(node => node.nodeType === Node.TEXT_NODE)
+                    .map(node => node.nodeValue).join(' '));
+                const tag = element.tagName.toLowerCase();
+                const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
+                const semantic = semanticTags.has(tag) || !!element.getAttribute('role');
+                if (!semantic && !directText && !label && children.length === 0) return null;
+                // Wrapper elements with a single surviving child add no visual
+                // information, so collapse them to keep the diagnostic concise.
+                if (!semantic && !directText && !label && children.length === 1) return children[0];
+                const box = element.getBoundingClientRect();
+                return {
+                    tag: semantic ? tag : 'group',
+                    label: label.slice(0, 160),
+                    text: directText.slice(0, 240),
+                    state,
+                    rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
+                    children,
+                };
+            };
+            return walk(document.body) || {tag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+        }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
+
     async def rendered_html(self) -> str:
         """Return the current post-interaction DOM snapshot."""
         if self.page is None:

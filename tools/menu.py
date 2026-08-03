@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the v2 DOM hierarchy for a URL."""
+"""Print the v2 DOM hierarchy or content geometry for a URL."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def main() -> int:
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
     parser.add_argument("--visible", "--viewport-only", dest="viewport_only", action="store_true", help="Show only nodes intersecting the initial viewport")
+    parser.add_argument("--geometry", action="store_true", help="Print content-only rendered geometry instead of the raw DOM hierarchy")
     parser.add_argument("--max-nodes", type=int, default=2000, help="Maximum DOM nodes to print (default: 2000)")
     args = parser.parse_args()
 
@@ -40,8 +41,9 @@ def main() -> int:
         raise RuntimeError("Session response did not include X-Session-Id and X-Page-Id headers")
     try:
         query = f"viewport_only={'true' if args.viewport_only else 'false'}&max_nodes={max(100, min(args.max_nodes, 10000))}"
-        hierarchy, _ = request("GET", f"{server}/v2/pages/{page_id}/hierarchy?{query}", headers={"X-Session-Id": session_id})
-        print(hierarchy, end="")
+        endpoint = "geometry" if args.geometry else "hierarchy"
+        output, _ = request("GET", f"{server}/v2/pages/{page_id}/{endpoint}?{query}", headers={"X-Session-Id": session_id})
+        print(output, end="")
     finally:
         request("DELETE", f"{server}/v2/sessions/{session_id}", headers={"X-Session-Id": session_id})
     return 0

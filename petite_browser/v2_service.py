@@ -302,6 +302,17 @@ class V2SessionService:
         lines.extend(self._hierarchy_lines(tree))
         return "\n".join(lines) + "\n"
 
+    async def geometry(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
+        """Return the experimental content-only visual map for a page."""
+        session = await self.get(session_id, page_id)
+        tree = await session.browser.content_geometry(viewport_only=viewport_only, max_nodes=max_nodes)
+        scope = "viewport" if viewport_only else "page"
+        lines = [f"# {session.page.title} — {scope} content geometry", "",
+                 f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]",
+                 "[coordinates:document pixels; controls/navigation/overlays omitted]", ""]
+        lines.extend(self._hierarchy_lines(tree))
+        return "\n".join(lines) + "\n"
+
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)
         try:
