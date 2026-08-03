@@ -39,6 +39,7 @@ class V2Page:
     forms: dict[str, dict[str, Any]] = field(default_factory=dict)
     control_groups: list[ControlGroup] = field(default_factory=list)
     page_map: PageMap = field(default_factory=PageMap)
+    geometry: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -67,6 +68,7 @@ class V2SessionService:
 
     async def _render(self, session: V2Session, url: str) -> V2Page:
         browser = session.browser
+        geometry = await browser.content_geometry(max_nodes=5000)
         atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
@@ -168,7 +170,7 @@ class V2SessionService:
             media_id = f"m{session.next_media}"
             session.next_media += 1
             media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
-        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map)
+        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map, geometry)
 
     def _markdown(self, session: V2Session) -> str:
         media_ids = list(session.page.media)
@@ -352,7 +354,10 @@ class V2SessionService:
     async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
         """Project the rendered geometry into compact, read-only V2 Markdown."""
         session = await self.get(session_id, page_id)
-        tree = await session.browser.content_geometry(max_nodes=5000)
+        tree = session.page.geometry
+        if not tree:
+            tree = await session.browser.content_geometry(max_nodes=5000)
+            session.page.geometry = tree
         text_handles: dict[str, str] = dict(session.page.text)
         by_text = {value: key for key, value in text_handles.items()}
 

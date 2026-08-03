@@ -383,6 +383,10 @@ class BrowserSession:
                 // Wrapper elements with a single surviving child add no visual
                 // information, so collapse them to keep the diagnostic concise.
                 if (!semantic && !directText && !label && children.length === 1) return children[0];
+                // DOM sibling order can differ from the rendered grid/flex
+                // order. Keep ownership from the DOM, but order siblings by
+                // their document-space position for all downstream consumers.
+                children.sort((left, right) => left.rect[1] - right.rect[1] || left.rect[0] - right.rect[0] || left.rect[2] - right.rect[2]);
                 const box = element.getBoundingClientRect();
                 return {
                     tag: semantic ? tag : 'group',
