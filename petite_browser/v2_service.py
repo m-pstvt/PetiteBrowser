@@ -35,7 +35,7 @@ class V2Page:
     links: dict[str, str] = field(default_factory=dict)
     link_labels: dict[str, str] = field(default_factory=dict)
     text: dict[str, str] = field(default_factory=dict)
-    controls: dict[str, dict[str, str]] = field(default_factory=dict)
+    controls: dict[str, dict[str, Any]] = field(default_factory=dict)
     forms: dict[str, dict[str, Any]] = field(default_factory=dict)
     control_groups: list[ControlGroup] = field(default_factory=list)
     page_map: PageMap = field(default_factory=PageMap)
@@ -72,13 +72,19 @@ class V2SessionService:
         atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
-        controls: dict[str, dict[str, str]] = {}
+        controls: dict[str, dict[str, Any]] = {}
         for control in await browser.sampled_accordion_controls():
             if (not control.get("in_content", True) or control.get("landmark") in {"nav", "footer"}
                     or control.get("href") or control.get("raw_href")):
                 continue
             control_id = f"b{len(controls) + 1}"
-            controls[control_id] = {"id": control_id, "label": control["label"], "selector": control["selector"], "kind": control.get("kind", "disclosure")}
+            controls[control_id] = {
+                "id": control_id,
+                "label": control["label"],
+                "selector": control["selector"],
+                "kind": control.get("kind", "disclosure"),
+                "rect": control.get("rect", [0, 0, 0, 0]),
+            }
         forms: dict[str, dict[str, Any]] = {}
         for form in await browser.visible_forms():
             form_id = f"f{len(forms) + 1}"
@@ -173,29 +179,7 @@ class V2SessionService:
         return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map, geometry)
 
     def _markdown(self, session: V2Session) -> str:
-        media_ids = list(session.page.media)
-        controls_markdown = ""
-        after_blocks: dict[str, str] = {}
-        if session.page.controls:
-            controls_markdown = "## Product details\n\n" + "\n".join(
-                f"- {control['label']} [control:{control_id}]"
-                for control_id, control in session.page.controls.items()
-            )
-            product_block = next((block for block in session.page.blocks if "price" in block.fields), None)
-            if product_block:
-                after_blocks[product_block.id] = controls_markdown
-        output = serialize_page(title=session.page.title, session_id=session.id, page_id=session.page.id,
-                              revision=session.revision, expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(),
-                              blocks=session.page.blocks, sections=session.page.sections, media_ids=media_ids,
-                              control_groups=session.page.control_groups, after_blocks=after_blocks)
-        if controls_markdown and not after_blocks:
-            output += "\n" + controls_markdown + "\n"
-        if session.page.forms:
-            output += "\n## Forms\n\n" + "\n".join(
-                f"- {form['label']} [form:{form_id}; method:{form['method']}]"
-                for form_id, form in session.page.forms.items()
-            ) + "\n"
-        return output
+        return self._projection_markdown(session)
 
     async def create(self, *, url: str, viewport: Viewport | None = None) -> tuple[V2Session, str]:
         browser = self._browser_factory(viewport=viewport) if viewport else self._browser_factory()
@@ -351,13 +335,11 @@ class V2SessionService:
             lines.append("No strong repeated patterns found.")
         return "\n".join(lines).rstrip() + "\n"
 
-    async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
-        """Project the rendered geometry into compact, read-only V2 Markdown."""
-        session = await self.get(session_id, page_id)
+    def _projection_markdown(self, session: V2Session, *, max_items: int = 12) -> str:
+        """Project the stored rendered geometry into the canonical V2 Markdown."""
         tree = session.page.geometry
         if not tree:
-            tree = await session.browser.content_geometry(max_nodes=5000)
-            session.page.geometry = tree
+            return f"# {session.page.title}\n\nNo rendered page map is available.\n"
         text_handles: dict[str, str] = dict(session.page.text)
         by_text = {value: key for key, value in text_handles.items()}
 
@@ -385,12 +367,73 @@ class V2SessionService:
             visit(node)
             return values
 
+        # Controls are absent from content_geometry by design. Associate each
+        # one with the smallest geometry container enclosing its centre so its
+        # handle appears beside the content a human sees it with.
+        control_owners: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+
+        def contains(rect: list[int] | tuple[int, ...], x: float, y: float) -> bool:
+            if len(rect) < 4:
+                return False
+            left, top, width, height = rect[:4]
+            return width > 0 and height > 0 and left <= x <= left + width and top <= y <= top + height
+
+        def owner_for(control: dict[str, Any]) -> dict[str, Any]:
+            rect = control.get("rect") or [0, 0, 0, 0]
+            x, y, width, height = (list(rect) + [0, 0, 0, 0])[:4]
+            centre_x, centre_y = x + width / 2, y + height / 2
+            owner = tree
+            owner_area = float("inf")
+
+            def visit(node: dict[str, Any]) -> None:
+                nonlocal owner, owner_area
+                node_rect = node.get("rect") or [0, 0, 0, 0]
+                if not contains(node_rect, centre_x, centre_y):
+                    return
+                children = node.get("children", [])
+                area = node_rect[2] * node_rect[3] if len(node_rect) >= 4 else 0
+                if children and area and area < owner_area:
+                    owner, owner_area = node, area
+                for child in children:
+                    visit(child)
+
+            visit(tree)
+            return owner
+
+        for control_id, control in session.page.controls.items():
+            control_owners.setdefault(id(owner_for(control)), []).append((control_id, control))
+
         lines = [f"# {session.page.title}", "", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
         emitted: set[tuple[int, int, int, int]] = set()
+
+        def event_position(value: dict[str, Any]) -> tuple[int, int]:
+            rect = value.get("rect") or [0, 0, 0, 0]
+            return (rect[1] if len(rect) > 1 else 0, rect[0] if rect else 0)
+
+        def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
+            lines.append(f"{'  ' * depth}- {compact(control['label'])} [control:{control_id}]")
+
+        def emit_children(node: dict[str, Any], depth: int) -> None:
+            events: list[tuple[tuple[int, int], int, int, Any]] = []
+            for index, child in enumerate(node.get("children", [])):
+                events.append((event_position(child), 0, index, child))
+            for index, (control_id, control) in enumerate(control_owners.get(id(node), [])):
+                events.append((event_position(control), 1, index, (control_id, control)))
+            for _, kind, _, value in sorted(events):
+                if kind:
+                    control_id, control = value
+                    emit_control(control_id, control, depth)
+                else:
+                    emit(value, depth)
 
         def emit(node: dict[str, Any], depth: int = 0) -> None:
             state = node.get("state", "visible")
             if state == "hidden":
+                # A disclosure can be located in content that itself is below
+                # the initial viewport. Keep the handle discoverable even when
+                # the map compacts that branch.
+                for control_id, control in control_owners.get(id(node), []):
+                    emit_control(control_id, control, depth + 1)
                 return
             rect = tuple(node.get("rect", [0, 0, 0, 0]))
             if state in {"below_viewport", "collapsed"}:
@@ -398,6 +441,8 @@ class V2SessionService:
                     emitted.add(rect)
                     label = compact(local_values(node)[0])
                     lines.append(f"{'  ' * depth}- {label} [below viewport]")
+                for control_id, control in control_owners.get(id(node), []):
+                    emit_control(control_id, control, depth + 1)
                 return
             repeat = node.get("repeat")
             source_tag = node.get("sourceTag") or node.get("tag")
@@ -419,6 +464,8 @@ class V2SessionService:
                 remaining = repeat["items"] - min(repeat["items"], max_items)
                 if remaining:
                     lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
+                for control_id, control in control_owners.get(id(node), []):
+                    emit_control(control_id, control, depth + 1)
                 return
             value = node.get("label") or node.get("text") or ""
             tag = source_tag
@@ -430,6 +477,8 @@ class V2SessionService:
                 for child in node.get("children", []):
                     if child is not heading_child:
                         emit(child, depth + 1)
+                for control_id, control in control_owners.get(id(node), []):
+                    emit_control(control_id, control, depth + 1)
                 return
             if structural and not value and tag.startswith("h"):
                 values = local_values(node)
@@ -439,12 +488,16 @@ class V2SessionService:
             if value and (structural or not node.get("children")):
                 lines.append(f"{'  ' * depth}- {compact(value)}")
                 depth += 1 if node.get("children") and structural else 0
-            for child in node.get("children", []):
-                emit(child, depth)
+            emit_children(node, depth)
 
         emit(tree)
         session.page.text = text_handles
         return "\n".join(lines).rstrip() + "\n"
+
+    async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
+        """Return the canonical geometry-backed V2 Markdown projection."""
+        session = await self.get(session_id, page_id)
+        return self._projection_markdown(session, max_items=max_items)
 
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)

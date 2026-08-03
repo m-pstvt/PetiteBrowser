@@ -545,7 +545,7 @@ class BrowserSession:
             """links => links.flatMap(link => { const box = link.getBoundingClientRect(); const label = (link.innerText || link.getAttribute("aria-label") || "").replace(/\s+/g, " " ).trim(); const landmark = link.closest("footer, [role=contentinfo]") ? "footer" : (link.closest("nav, header, [role=navigation]") ? "nav" : ""); return box.width && box.height && box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth && label ? [{label: label, href: link.href, landmark, y: Math.round(box.top)}] : []; })""",
         )
 
-    async def visible_accordion_controls(self) -> list[dict[str, str]]:
+    async def visible_accordion_controls(self) -> list[dict[str, Any]]:
         """Return visible collapsed disclosure controls with stable DOM selectors."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
@@ -563,11 +563,11 @@ class BrowserSession:
                 const landmark = control.closest("footer, [role=contentinfo]") ? "footer" : (control.closest("nav, header, [role=navigation]") ? "nav" : "");
                 control.setAttribute("data-petite-browser-control", key);
                 const inContent = !!control.closest('main, article, [role="main"]');
-                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, href: control.href || "", raw_href: rawHref, kind}];
+                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, href: control.href || "", raw_href: rawHref, kind, rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)]}];
             })""",
         )
 
-    async def sampled_accordion_controls(self) -> list[dict[str, str]]:
+    async def sampled_accordion_controls(self) -> list[dict[str, Any]]:
         """Discover disclosures in the first two viewports and restore scroll."""
         if self.page is None:
             raise RuntimeError("browser session is not open")

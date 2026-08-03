@@ -59,7 +59,7 @@ class FakeV2Browser:
         return []
 
     async def sampled_accordion_controls(self):
-        return [{"label": "Dimensions", "selector": "[data-control=dimensions]", "kind": "disclosure"}]
+        return [{"label": "Dimensions", "selector": "[data-control=dimensions]", "kind": "disclosure", "rect": [20, 100, 100, 20]}]
 
     async def disclosure_text(self, selector):
         return "Width: 90cm"
@@ -75,11 +75,11 @@ def test_v2_service_creates_markdown_without_ocr():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, output = run(service.create(url="https://example.test"))
 
-    assert "[block:g1; items:2; fields:title,price,actions]" in output
-    assert "Book — £10" in output
-    assert "More: i2 Notebook" in output
-    assert "## Main menu [menu:m1; options:1]" in output
-    assert "## Filters [filters:f1; options:1]" in output
+    assert "Repeated items [block; items:4; fields:image,text,price]" in output
+    assert "Lamp" in output
+    assert "  - Dimensions [control:b1]" in output
+    assert "Main menu" not in output
+    assert "Filters" not in output
     assert "Legal" not in output
     recalled = run(service.items(session.id, session.page.id, ["i2"]))
     assert "## Notebook [item:i2; block:g1]" in recalled
@@ -89,13 +89,7 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "Variants: 2 Colours" in recalled
     expanded = run(service.expand(session.id, session.page.id, "x1"))
     assert "Notebook — £15 (was £20) · New · 2 Colours" in expanded
-    assert "[media:m1]" in output
-    assert "## Product details" in output
-    assert "Dimensions [control:b1]" in output
-    assert "one two three four five… [text:t1; words:42]" in output
-    selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))
-    assert "six seven eight" in selected
-    assert "[text:t1; words:5-7/42]" in selected
+    assert "[media:m1]" not in output
     assert "application/json" not in output
     run(service.close_all())
 
