@@ -37,3 +37,14 @@ def test_page_serialization_is_markdown_not_json():
     assert output.startswith("# Products\n")
     assert "[session:s1]" in output
     assert '"session_id"' not in output
+
+
+def test_page_serialization_can_place_detail_after_a_block():
+    output = serialize_page(
+        title="Products", session_id="s1", page_id="p1", revision=1,
+        expires_at="2026-08-02T12:00:00+00:00",
+        blocks=[RepeatingBlock("g1", "Products", 1, ["title"], [{"id": "i1", "label": "Book"}])],
+        after_blocks={"g1": "## Product details\n\n- Dimensions [control:b1]"},
+    )
+
+    assert output.index("## Products") < output.index("## Product details")

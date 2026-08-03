@@ -90,6 +90,7 @@ def test_v2_service_creates_markdown_without_ocr():
     expanded = run(service.expand(session.id, session.page.id, "x1"))
     assert "Notebook — £15 (was £20) · New · 2 Colours" in expanded
     assert "[media:m1]" in output
+    assert "## Product details" in output
     assert "Dimensions [control:b1]" in output
     assert "one two three four five… [text:t1; words:42]" in output
     selected = run(service.text_range(session.id, session.page.id, "t1", start_word=5, word_count=3))

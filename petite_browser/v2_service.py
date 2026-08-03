@@ -172,15 +172,22 @@ class V2SessionService:
 
     def _markdown(self, session: V2Session) -> str:
         media_ids = list(session.page.media)
+        controls_markdown = ""
+        after_blocks: dict[str, str] = {}
+        if session.page.controls:
+            controls_markdown = "## Product details\n\n" + "\n".join(
+                f"- {control['label']} [control:{control_id}]"
+                for control_id, control in session.page.controls.items()
+            )
+            product_block = next((block for block in session.page.blocks if "price" in block.fields), None)
+            if product_block:
+                after_blocks[product_block.id] = controls_markdown
         output = serialize_page(title=session.page.title, session_id=session.id, page_id=session.page.id,
                               revision=session.revision, expires_at=(session.last_activity_at + V2_SESSION_TTL).isoformat(),
                               blocks=session.page.blocks, sections=session.page.sections, media_ids=media_ids,
-                              control_groups=session.page.control_groups)
-        if session.page.controls:
-            output += "\n## Collapsed sections\n\n" + "\n".join(
-                f"- {control['label']} [control:{control_id}]"
-                for control_id, control in session.page.controls.items()
-            ) + "\n"
+                              control_groups=session.page.control_groups, after_blocks=after_blocks)
+        if controls_markdown and not after_blocks:
+            output += "\n" + controls_markdown + "\n"
         if session.page.forms:
             output += "\n## Forms\n\n" + "\n".join(
                 f"- {form['label']} [form:{form_id}; method:{form['method']}]"

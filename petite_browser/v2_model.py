@@ -90,7 +90,8 @@ def serialize_page(*, title: str, session_id: str, page_id: str, revision: int,
                    expires_at: str, blocks: list[RepeatingBlock],
                    sections: list[dict[str, str]] | None = None,
                    media_ids: list[str] | None = None,
-                   control_groups: list[ControlGroup] | None = None) -> str:
+                   control_groups: list[ControlGroup] | None = None,
+                   after_blocks: dict[str, str] | None = None) -> str:
     lines = [f"# {_clean(title) or 'Page'}", "", _handle("session", session_id),
              _handle("page", page_id), _handle("revision", str(revision)),
              _handle("expires", expires_at)]
@@ -100,6 +101,8 @@ def serialize_page(*, title: str, session_id: str, page_id: str, revision: int,
             lines.append(_clean(section["summary"]))
     for block in blocks:
         lines.extend(("", serialize_block(block)))
+        if after_blocks and block.id in after_blocks:
+            lines.extend(("", after_blocks[block.id]))
     for group in control_groups or []:
         lines.extend(("", serialize_control_group(group)))
     if media_ids:
