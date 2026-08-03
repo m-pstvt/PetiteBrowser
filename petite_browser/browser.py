@@ -189,7 +189,7 @@ class BrowserSession:
                 const prices = [...value.matchAll(/[$£€]\s?\d[\d,]*(?:\.\d{2})?(?:\s*(?:-|to)\s*[$£€]?\s?\d[\d,]*(?:\.\d{2})?)?/g)];
                 const previousMatch = value.match(/\bwas\s+([$£€]\s?\d[\d,]*(?:\.\d{2})?)/i);
                 const current = prices.find(match => !/was\s*$/i.test(value.slice(Math.max(0, match.index - 8), match.index)));
-                const named = [...element.querySelectorAll('[itemprop="name"], [data-testid*="title" i], [data-test*="title" i], [class*="title" i], h1, h2, h3, h4, h5, h6)')]
+                const named = [...element.querySelectorAll('[itemprop="name"], [data-testid*="title" i], [data-test*="title" i], [class*="title" i], h1, h2, h3, h4, h5, h6')]
                     .map(text).find(candidate => candidate && candidate.length < 180 && !/[$£€]\s?\d/.test(candidate));
                 let title = named || (current ? value.slice(0, current.index) : value);
                 title = title.replace(/\s+/g, ' ').trim();
