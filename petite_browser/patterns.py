@@ -120,7 +120,8 @@ def find_repeated_patterns(tree: dict[str, Any]) -> list[dict[str, Any]]:
             if len(core) < 2 or (set(core) == {"text"} and len(core) < 3):
                 continue
             counts = Counter(token for member in bucket for token in set(member["leaves"]))
-            if not {"image", "price", "heading", "long_text"} & set(counts):
+            list_items = (parent.get("sourceTag") or parent.get("tag")) in {"ul", "ol"} and all(member["tag"] == "li" for member in bucket)
+            if not list_items and not {"image", "price", "heading", "long_text"} & set(counts):
                 continue
             optional = sorted(token for token, count in counts.items() if token not in core)
             confidence = sum(_similarity(member, {"node": bucket[0]["node"], "tag": bucket[0]["tag"], "leaves": core}) for member in bucket) / len(bucket)
