@@ -373,9 +373,12 @@ class BrowserSession:
                 const state = stateOf(element);
                 if (state === 'hidden' || (viewportOnly && state !== 'visible')) return null;
                 const children = [...element.children].map(walk).filter(Boolean);
-                const directText = clean([...element.childNodes]
+                let directText = clean([...element.childNodes]
                     .filter(node => node.nodeType === Node.TEXT_NODE)
                     .map(node => node.nodeValue).join(' '));
+                // Wikipedia and similar sites split citation brackets into
+                // separate nodes. They are navigation noise without a source.
+                if (/^(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)$/.test(directText)) directText = '';
                 const tag = element.tagName.toLowerCase();
                 const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
                 const semantic = semanticTags.has(tag) || !!element.getAttribute('role');
@@ -393,6 +396,7 @@ class BrowserSession:
                     sourceTag: tag,
                     label: label.slice(0, 160),
                     text: directText.slice(0, 240),
+                    href: tag === 'a' && !/^#cite/i.test(element.getAttribute('href') || '') ? element.href : '',
                     state,
                     rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
                     children,
@@ -460,7 +464,10 @@ class BrowserSession:
                 const optional = [...counts].filter(([, count]) => count >= 2 && count / bucket.members.length < 0.75).map(([feature]) => feature);
                 node.repeat = {items: bucket.members.length, indexes: bucket.members.map(member => member.index), core, optional};
             };
-            const tree = walk(document.body) || {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+            // When a page declares its primary content, use it as the map
+            // root. Many commerce headers are div-based rather than nav tags.
+            const root = document.querySelector('main, [role="main"], article') || document.body;
+            const tree = walk(root) || {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
             annotateRepeats(tree);
             return tree;
         }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})

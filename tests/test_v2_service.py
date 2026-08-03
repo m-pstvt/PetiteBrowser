@@ -143,6 +143,32 @@ def test_v2_service_projection_uses_rendered_geometry_and_shortens_text():
     run(service.close_all())
 
 
+def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600],
+        "children": [
+            {"tag": "table", "sourceTag": "table", "label": "", "text": "", "state": "visible", "rect": [0, 0, 300, 100], "children": [
+                {"tag": "tbody", "sourceTag": "tbody", "label": "", "text": "", "state": "visible", "rect": [0, 0, 300, 100], "children": [
+                    {"tag": "tr", "sourceTag": "tr", "label": "", "text": "", "state": "visible", "rect": [0, 0, 300, 30], "children": [
+                        {"tag": "th", "sourceTag": "th", "label": "", "text": "Official name", "state": "visible", "rect": [0, 0, 100, 30], "children": []},
+                        {"tag": "td", "sourceTag": "td", "label": "", "text": "Stonehenge", "state": "visible", "rect": [100, 0, 200, 30], "children": []},
+                    ]},
+                ]},
+            ]},
+            {"tag": "group", "sourceTag": "span", "label": "", "text": "[", "state": "visible", "rect": [0, 120, 10, 10], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert "- Quick facts" in output
+    assert "  - Official name: Stonehenge" in output
+    assert "\n- [\n" not in output
+    run(service.close_all())
+
+
 def test_v2_service_control_returns_disclosure_content():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

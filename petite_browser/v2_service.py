@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -97,10 +98,31 @@ class V2SessionService:
             link_map[link_id] = link["href"]
             labels[link_id] = link["label"]
 
+        # The map needs link IDs at their rendered location. visible_links()
+        # only samples a viewport, while the geometry map can contain a full
+        # product grid, so index meaningful in-content anchors from the map too.
+        href_ids = {href: link_id for link_id, href in link_map.items()}
+
+        def index_geometry_links(node: dict[str, Any]) -> None:
+            href = node.get("href") or ""
+            label = " ".join((node.get("label") or node.get("text") or "").split())
+            if href:
+                link_id = href_ids.get(href)
+                if link_id is None:
+                    link_id = f"l{session.next_link}"
+                    session.next_link += 1
+                    href_ids[href] = link_id
+                    link_map[link_id] = href
+                    labels[link_id] = label or href
+                node["link_id"] = link_id
+            for child in node.get("children", []):
+                index_geometry_links(child)
+
+        index_geometry_links(geometry)
+
         blocks: list[RepeatingBlock] = []
         control_groups: list[ControlGroup] = []
         page_map = PageMap()
-        href_ids = {href: link_id for link_id, href in link_map.items()}
         filter_labels: list[str] = []
         navigation_count = 0
         for raw in await browser.page_map_blocks():
@@ -360,12 +382,45 @@ class V2SessionService:
             def visit(current: dict[str, Any]) -> None:
                 value = current.get("label") or current.get("text") or ""
                 value = " ".join(value.split())
-                if value and value not in values:
+                if value and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value) and value not in values:
                     values.append(value)
                 for child in current.get("children", []):
                     visit(child)
             visit(node)
             return values
+
+        def citation_fragment(value: str) -> bool:
+            return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
+
+        def primary_link_id(node: dict[str, Any]) -> str | None:
+            candidates: list[tuple[int, str]] = []
+
+            def visit(current: dict[str, Any]) -> None:
+                link_id = current.get("link_id")
+                value = " ".join((current.get("label") or current.get("text") or "").split())
+                if link_id and value:
+                    candidates.append((len(value), link_id))
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return max(candidates, default=(0, ""))[1] or None
+
+        def table_rows(node: dict[str, Any]) -> list[list[str]]:
+            rows: list[list[str]] = []
+
+            def visit(current: dict[str, Any]) -> None:
+                if (current.get("sourceTag") or current.get("tag")) == "tr":
+                    cells = [child for child in current.get("children", []) if (child.get("sourceTag") or child.get("tag")) in {"th", "td"}]
+                    values = [compact(local_values(cell)[0]) for cell in cells if local_values(cell)]
+                    if values:
+                        rows.append(values)
+                    return
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return rows
 
         # Controls are absent from content_geometry by design. Associate each
         # one with the smallest geometry container enclosing its centre so its
@@ -460,7 +515,9 @@ class V2SessionService:
                         continue
                     values = [compact(value) for value in local_values(children[child_index])]
                     if values:
-                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join(values)}")
+                        link = primary_link_id(children[child_index])
+                        suffix = f" [link:{link}]" if link else ""
+                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join(values)}{suffix}")
                 remaining = repeat["items"] - min(repeat["items"], max_items)
                 if remaining:
                     lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
@@ -468,7 +525,26 @@ class V2SessionService:
                     emit_control(control_id, control, depth + 1)
                 return
             value = node.get("label") or node.get("text") or ""
+            if citation_fragment(value):
+                value = ""
             tag = source_tag
+            if tag == "table":
+                rows = table_rows(node)
+                if rows:
+                    def has_headers(current: dict[str, Any]) -> bool:
+                        return ((current.get("sourceTag") or current.get("tag")) == "th"
+                                or any(has_headers(child) for child in current.get("children", [])))
+
+                    quick_facts = has_headers(node)
+                    lines.append(f"{'  ' * depth}- {'Quick facts' if quick_facts else 'Table'}")
+                    for row in rows[:12]:
+                        if len(row) > 1:
+                            lines.append(f"{'  ' * (depth + 1)}- {row[0]}: {' · '.join(row[1:])}")
+                        else:
+                            lines.append(f"{'  ' * (depth + 1)}- {row[0]}")
+                    if len(rows) > 12:
+                        lines.append(f"{'  ' * (depth + 1)}- {len(rows) - 12} more rows [deferred]")
+                return
             structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
             heading_child = next((child for child in node.get("children", []) if (child.get("sourceTag") or child.get("tag", "")).startswith("h") and local_values(child)), None)
             if not structural and not value and heading_child is not None:
@@ -486,7 +562,9 @@ class V2SessionService:
             if tag == "h1" and value.casefold() in session.page.title.casefold():
                 value = ""
             if value and (structural or not node.get("children")):
-                lines.append(f"{'  ' * depth}- {compact(value)}")
+                link = node.get("link_id")
+                suffix = f" [link:{link}]" if link else ""
+                lines.append(f"{'  ' * depth}- {compact(value)}{suffix}")
                 depth += 1 if node.get("children") and structural else 0
             emit_children(node, depth)
 
