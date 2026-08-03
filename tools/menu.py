@@ -5,8 +5,30 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+
+_GEOMETRY_LINE = re.compile(r"^(?P<indent>\s*)- `(?P<tag>[^`]+)`(?: role:[^ ]+)? \[[^]]+\](?: (?P<text>.*))?$")
+
+
+def humanize_geometry(markdown: str) -> str:
+    """Remove diagnostic geometry from a tree without changing its nesting."""
+    lines: list[str] = []
+    for line in markdown.splitlines():
+        if line.startswith("[session:") or line.startswith("[coordinates:"):
+            continue
+        match = _GEOMETRY_LINE.match(line)
+        if not match:
+            lines.append(line)
+            continue
+        text = (match.group("text") or "").strip()
+        # A text-bearing generic wrapper is only a vehicle for its text. Keep
+        # structural tags such as ul/li when they have no local text.
+        label = text or match.group("tag")
+        lines.append(f"{match.group('indent')}- {label}")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def request(method: str, url: str, *, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
@@ -30,6 +52,7 @@ def main() -> int:
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
     parser.add_argument("--visible", "--viewport-only", dest="viewport_only", action="store_true", help="Show only nodes intersecting the initial viewport")
     parser.add_argument("--geometry", action="store_true", help="Print content-only rendered geometry instead of the raw DOM hierarchy")
+    parser.add_argument("--human", action="store_true", help="Hide diagnostic tags and coordinates while preserving geometry indentation")
     parser.add_argument("--max-nodes", type=int, default=2000, help="Maximum DOM nodes to print (default: 2000)")
     args = parser.parse_args()
 
@@ -43,6 +66,8 @@ def main() -> int:
         query = f"viewport_only={'true' if args.viewport_only else 'false'}&max_nodes={max(100, min(args.max_nodes, 10000))}"
         endpoint = "geometry" if args.geometry else "hierarchy"
         output, _ = request("GET", f"{server}/v2/pages/{page_id}/{endpoint}?{query}", headers={"X-Session-Id": session_id})
+        if args.human:
+            output = humanize_geometry(output)
         print(output, end="")
     finally:
         request("DELETE", f"{server}/v2/sessions/{session_id}", headers={"X-Session-Id": session_id})
