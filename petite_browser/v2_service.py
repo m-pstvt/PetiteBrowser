@@ -338,6 +338,98 @@ class V2SessionService:
             lines.append("No strong repeated patterns found.")
         return "\n".join(lines).rstrip() + "\n"
 
+    async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
+        """Project the rendered geometry into compact, read-only V2 Markdown."""
+        session = await self.get(session_id, page_id)
+        tree = await session.browser.content_geometry(max_nodes=5000)
+        text_handles: dict[str, str] = dict(session.page.text)
+        by_text = {value: key for key, value in text_handles.items()}
+
+        def compact(value: str) -> str:
+            value = " ".join((value or "").split())
+            if len(value.split()) <= 12:
+                return value
+            text_id = by_text.get(value)
+            if text_id is None:
+                text_id = f"t{session.next_text}"
+                session.next_text += 1
+                text_handles[text_id] = value
+                by_text[value] = text_id
+            return f"{first_words(value)}… [text:{text_id}; words:{len(value.split())}]"
+
+        def local_values(node: dict[str, Any]) -> list[str]:
+            values: list[str] = []
+            def visit(current: dict[str, Any]) -> None:
+                value = current.get("label") or current.get("text") or ""
+                value = " ".join(value.split())
+                if value and value not in values:
+                    values.append(value)
+                for child in current.get("children", []):
+                    visit(child)
+            visit(node)
+            return values
+
+        lines = [f"# {session.page.title}", "", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
+        emitted: set[tuple[int, int, int, int]] = set()
+
+        def emit(node: dict[str, Any], depth: int = 0) -> None:
+            state = node.get("state", "visible")
+            if state == "hidden":
+                return
+            rect = tuple(node.get("rect", [0, 0, 0, 0]))
+            if state in {"below_viewport", "collapsed"}:
+                if rect not in emitted and local_values(node):
+                    emitted.add(rect)
+                    label = compact(local_values(node)[0])
+                    lines.append(f"{'  ' * depth}- {label} [below viewport]")
+                return
+            repeat = node.get("repeat")
+            source_tag = node.get("sourceTag") or node.get("tag")
+            repeat_is_list = source_tag in {"ul", "ol"}
+            repeat_is_card_grid = bool({"image", "price"} & set(repeat.get("core", []))) if repeat else False
+            if repeat and not (repeat_is_list or repeat_is_card_grid):
+                repeat = None
+            if repeat:
+                core = ",".join(repeat.get("core", [])) or "text"
+                lines.append(f"{'  ' * depth}- Repeated items [block; items:{repeat['items']}; fields:{core}]")
+                children = node.get("children", [])
+                member_indexes = repeat.get("indexes", list(range(len(node.get("children", [])))))
+                for child_index in member_indexes[:max_items]:
+                    if child_index >= len(children):
+                        continue
+                    values = [compact(value) for value in local_values(children[child_index])]
+                    if values:
+                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join(values)}")
+                remaining = repeat["items"] - min(repeat["items"], max_items)
+                if remaining:
+                    lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
+                return
+            value = node.get("label") or node.get("text") or ""
+            tag = source_tag
+            structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
+            heading_child = next((child for child in node.get("children", []) if (child.get("sourceTag") or child.get("tag", "")).startswith("h") and local_values(child)), None)
+            if not structural and not value and heading_child is not None:
+                heading = compact(local_values(heading_child)[0])
+                lines.append(f"{'  ' * depth}- {heading}")
+                for child in node.get("children", []):
+                    if child is not heading_child:
+                        emit(child, depth + 1)
+                return
+            if structural and not value and tag.startswith("h"):
+                values = local_values(node)
+                value = values[0] if values else ""
+            if tag == "h1" and value.casefold() in session.page.title.casefold():
+                value = ""
+            if value and (structural or not node.get("children")):
+                lines.append(f"{'  ' * depth}- {compact(value)}")
+                depth += 1 if node.get("children") and structural else 0
+            for child in node.get("children", []):
+                emit(child, depth)
+
+        emit(tree)
+        session.page.text = text_handles
+        return "\n".join(lines).rstrip() + "\n"
+
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)
         try:

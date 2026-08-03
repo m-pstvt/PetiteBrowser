@@ -454,7 +454,7 @@ class BrowserSession:
                 for (const member of bucket.members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
                 const core = [...counts].filter(([, count]) => count / bucket.members.length >= 0.75).map(([feature]) => feature);
                 const optional = [...counts].filter(([, count]) => count >= 2 && count / bucket.members.length < 0.75).map(([feature]) => feature);
-                node.repeat = {items: bucket.members.length, core, optional};
+                node.repeat = {items: bucket.members.length, indexes: bucket.members.map(member => member.index), core, optional};
             };
             const tree = walk(document.body) || {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
             annotateRepeats(tree);

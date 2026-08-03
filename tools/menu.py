@@ -55,6 +55,7 @@ def main() -> int:
     parser.add_argument("--visible", "--viewport-only", dest="viewport_only", action="store_true", help="Show only nodes intersecting the initial viewport")
     parser.add_argument("--geometry", action="store_true", help="Print content-only rendered geometry instead of the raw DOM hierarchy")
     parser.add_argument("--patterns", action="store_true", help="Print inferred repeated-subtree patterns")
+    parser.add_argument("--projection", action="store_true", help="Print the experimental compact geometry projection")
     parser.add_argument("--human", action="store_true", help="Hide diagnostic tags and coordinates while preserving geometry indentation")
     parser.add_argument("--max-nodes", type=int, default=2000, help="Maximum DOM nodes to print (default: 2000)")
     args = parser.parse_args()
@@ -67,7 +68,7 @@ def main() -> int:
         raise RuntimeError("Session response did not include X-Session-Id and X-Page-Id headers")
     try:
         query = f"viewport_only={'true' if args.viewport_only else 'false'}&max_nodes={max(100, min(args.max_nodes, 10000))}"
-        endpoint = "patterns" if args.patterns else ("geometry" if args.geometry else "hierarchy")
+        endpoint = "projection" if args.projection else ("patterns" if args.patterns else ("geometry" if args.geometry else "hierarchy"))
         output, _ = request("GET", f"{server}/v2/pages/{page_id}/{endpoint}?{query}", headers={"X-Session-Id": session_id})
         if args.human and endpoint == "geometry":
             output = humanize_geometry(output)

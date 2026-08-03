@@ -127,3 +127,15 @@ def test_v2_service_patterns_reports_repeated_subtree_alignment():
 
     assert "repeated patterns" in output
     run(service.close_all())
+
+
+def test_v2_service_projection_uses_rendered_geometry_and_shortens_text():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    output = run(service.projection(session.id, session.page.id))
+
+    assert "# Products" in output
+    assert "Repeated items" in output
+    assert "Lamp" in output
+    run(service.close_all())
