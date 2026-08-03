@@ -45,9 +45,9 @@ def _delete(url: str, *, headers: dict[str, str] | None = None) -> tuple[str, di
 
 def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers: dict[str, str]) -> tuple[str, dict[str, str]]:
     """Fetch all text chunks advertised by a v2 text handle."""
-    advertised = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)\]", page_output)
+    advertised = re.search(rf"\[{re.escape(text_id)};w:(\d+)\]", page_output)
     first, response_headers = _get(f"{endpoint}?{urlencode({'start_word': 0, 'word_count': 100})}", headers=headers)
-    footer = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)-(\d+)/(\d+)\]", first)
+    footer = re.search(rf"\[{re.escape(text_id)};w:(\d+)-(\d+)/(\d+)\]", first)
     if not footer:
         return first, response_headers
 
@@ -60,7 +60,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
         chunk, response_headers = _get(
             f"{endpoint}?{urlencode({'start_word': start, 'word_count': 100})}", headers=headers
         )
-        next_footer = re.search(rf"\[text:{re.escape(text_id)}; words:(\d+)-(\d+)/(\d+)\]", chunk)
+        next_footer = re.search(rf"\[{re.escape(text_id)};w:(\d+)-(\d+)/(\d+)\]", chunk)
         if not next_footer:
             parts.append(chunk.rstrip())
             break
@@ -72,12 +72,12 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
             break
         start = next_start
         total = max(total, int(next_footer.group(3)))
-    final_footer = f"[text:{text_id}; words:0-{max(0, total - 1)}/{total}]"
+    final_footer = f"[{text_id};w:0-{max(0, total - 1)}/{total}]"
     return "\n\n".join(parts) + "\n\n" + final_footer + "\n", response_headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, xN/expand, tN/text, s words/search, mN/media, fN/form, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2) -> None:
@@ -118,6 +118,16 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
             except RuntimeError as error:
                 print(error)
             continue
+        resolve_ids = selection[2:].split() if selection.startswith("r ") else []
+        if api_version == 2 and resolve_ids and all(re.fullmatch(r"[ltmb]\d+", handle_id) for handle_id in resolve_ids):
+            print(f"Resolving {' '.join(resolve_ids)} through the API…", flush=True)
+            try:
+                output, headers = await asyncio.to_thread(
+                    _post, f"{prefix}/pages/{page_id}/resolve", payload={"ids": resolve_ids}, headers={"X-Session-Id": session_id}
+                )
+            except RuntimeError as error:
+                print(error)
+            continue
         item_ids = selection.split()
         if api_version == 2 and item_ids and all(re.fullmatch(r"i\d+", item_id) for item_id in item_ids):
             print(f"Fetching {' '.join(item_ids)} through the API…", flush=True)
@@ -131,7 +141,7 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
                 print(error)
             continue
         if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
-            print("Enter a displayed lN, iN [iN…], bN, xN, tN, s words, mN, fN ID (or q).", flush=True)
+            print("Enter lN, iN [iN…], bN, tN, rN [rN…], s words, or q.", flush=True)
             continue
         kind = selection[0]
         action = {"l": "Following", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]

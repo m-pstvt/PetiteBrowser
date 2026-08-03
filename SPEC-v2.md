@@ -151,7 +151,7 @@ For prose above the configured threshold, return the first five words and a
 text expansion handle with the full word count.
 
 ```md
-Our flexible cancellation policy applies… [text:t1; words:84]
+Our flexible cancellation policy applies… [t1;w:84]
 ```
 
 `t1` accepts `start_word` and `word_count`, allowing an LLM to request a
@@ -200,6 +200,7 @@ submitted.
 | `GET /v2/pages/{page_id}` | Re-read the current page in compact form. |
 | `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
+| `POST /v2/pages/{page_id}/resolve` | Resolve 1–20 text, link, media, or control handles in one Markdown response. |
 | `GET /v2/pages/{page_id}/media/{media_id}` | Fetch one media asset's metadata. |
 | `POST /v2/pages/{page_id}/links/{link_id}/follow` | Follow a registered visible link. |
 | `POST /v2/pages/{page_id}/controls/{control_id}/expand` | Expand a rendered disclosure, then return a new revision. |
@@ -252,7 +253,7 @@ line carries its compact handle, parent handle, and range; a continuation uses
 `GET /v2/pages/p1/text/t1?start_word=20&word_count=40`
 
 Returns the requested bounded word range as prose followed by a compact range
-footer, for example `[text:t1; words:20-59/84]`. Invalid ranges are clamped to
+footer, for example `[t1;w:20-59/84]`. Invalid ranges are clamped to
 the text bounds. The default maximum is 100 words.
 
 ### 6.4 Media details

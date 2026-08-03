@@ -283,7 +283,30 @@ class V2SessionService:
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         excerpt, start, end, total = word_excerpt(text, start_word, min(word_count, 100))
-        return f"{excerpt}\n\n[text:{text_id}; words:{start}-{max(start, end - 1)}/{total}]\n"
+        return f"{excerpt}\n\n[{text_id};w:{start}-{max(start, end - 1)}/{total}]\n"
+
+    async def resolve(self, session_id: str, page_id: str, handle_ids: list[str]) -> str:
+        """Resolve several text, link, media, or control handles in one call."""
+        session = await self.get(session_id, page_id)
+        if not handle_ids or len(handle_ids) > 20:
+            raise ValueError("resolve request must contain 1-20 IDs")
+        lines = ["## Resolved", ""]
+        for handle_id in handle_ids:
+            if handle_id in session.page.text:
+                excerpt, start, end, total = word_excerpt(session.page.text[handle_id], 0, 100)
+                lines.append(f"- [{handle_id}] {excerpt}{'…' if end < total else ''} [{handle_id};w:{start}-{max(start, end - 1)}/{total}]")
+            elif handle_id in session.page.links:
+                lines.append(f"- [{handle_id}] {session.page.links[handle_id]}")
+            elif handle_id in session.page.media:
+                media = session.page.media[handle_id]
+                meta = f"alt: {media.get('alt') or '(none)'} · {media.get('width', 0)}×{media.get('height', 0)}"
+                source = f" · {media['source']}" if media.get("source") else ""
+                lines.append(f"- [{handle_id}] {meta}{source}")
+            elif handle_id in session.page.controls:
+                lines.append(f"- [{handle_id}] {session.page.controls[handle_id]['label']}")
+            else:
+                raise KeyError("UNKNOWN_ELEMENT_ID")
+        return "\n".join(lines) + "\n"
 
     async def text_search(self, session_id: str, page_id: str, query: str) -> str:
         """Find compact-text handles containing a phrase in the current page."""
@@ -303,13 +326,13 @@ class V2SessionService:
         if len(matches) == 1:
             text_id, value = matches[0]
             excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 12), 100)
-            return f"## Search: {query}\n\n{excerpt}\n\n[text:{text_id}; words:{start}-{max(start, end - 1)}/{total}]\n"
+            return f"## Search: {query}\n\n{excerpt}\n\n[{text_id};w:{start}-{max(start, end - 1)}/{total}]\n"
 
         lines = [f"## Search: {query} [matches:{len(matches)}]", ""]
         for text_id, value in matches[:20]:
             excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 5), 20)
             suffix = "…" if end < total else ""
-            lines.append(f"- {excerpt}{suffix} [text:{text_id}]")
+            lines.append(f"- {excerpt}{suffix} [{text_id}]")
         if len(matches) > 20:
             lines.append(f"- {len(matches) - 20} more matches")
         return "\n".join(lines) + "\n"
@@ -418,7 +441,7 @@ class V2SessionService:
                 session.next_text += 1
                 text_handles[text_id] = value
                 by_text[value] = text_id
-            return f"{first_words(value)}… [text:{text_id}; words:{len(value.split())}]"
+            return f"{first_words(value)}… [{text_id};w:{len(value.split())}]"
 
         def local_values(node: dict[str, Any]) -> list[str]:
             values: list[str] = []
@@ -434,6 +457,9 @@ class V2SessionService:
 
         def citation_fragment(value: str) -> bool:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
+
+        def paragraph_value(node: dict[str, Any]) -> str:
+            return " ".join(local_values(node))
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
             candidates: list[tuple[int, float, int, str]] = []
@@ -563,7 +589,7 @@ class V2SessionService:
         if len(left_controls) >= 3:
             sidebar_edge = max((control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] for control in left_controls)
 
-        lines = [f"# {session.page.title}", "", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
+        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media · BV below viewport]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
         emitted: set[tuple[int, int, int, int]] = set()
         emitted_links: set[str] = set()
 
@@ -571,14 +597,14 @@ class V2SessionService:
             if not link_id or link_id in emitted_links:
                 return ""
             emitted_links.add(link_id)
-            return f" [link:{link_id}]"
+            return f" [{link_id}]"
 
         def event_position(value: dict[str, Any]) -> tuple[int, int]:
             rect = value.get("rect") or [0, 0, 0, 0]
             return (rect[1] if len(rect) > 1 else 0, rect[0] if rect else 0)
 
         def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
-            lines.append(f"{'  ' * depth}- {compact(control['label'])} [control:{control_id}]")
+            lines.append(f"{'  ' * depth}- {compact(control['label'])} [{control_id}]")
 
         def emit_children(node: dict[str, Any], depth: int) -> None:
             events: list[tuple[tuple[int, int], int, int, Any]] = []
@@ -586,12 +612,33 @@ class V2SessionService:
                 events.append((event_position(child), 0, index, child))
             for index, (control_id, control) in enumerate(control_owners.get(id(node), [])):
                 events.append((event_position(control), 1, index, (control_id, control)))
-            for _, kind, _, value in sorted(events):
+            ordered = sorted(events)
+            index = 0
+            while index < len(ordered):
+                _, kind, _, value = ordered[index]
+                source_tag = (value.get("sourceTag") or value.get("tag")) if not kind else ""
+                if not kind and source_tag == "p" and value.get("state", "visible") == "visible":
+                    merged: list[str] = []
+                    while index < len(ordered):
+                        _, next_kind, _, next_value = ordered[index]
+                        next_tag = (next_value.get("sourceTag") or next_value.get("tag")) if not next_kind else ""
+                        if next_kind or next_tag != "p" or next_value.get("state", "visible") != "visible":
+                            break
+                        text = paragraph_value(next_value)
+                        if text and (not merged or len(" ".join(merged + [text]).split()) <= 150):
+                            merged.append(text)
+                            index += 1
+                            continue
+                        break
+                    if merged:
+                        lines.append(f"{'  ' * depth}- {compact(' '.join(merged))}")
+                        continue
                 if kind:
                     control_id, control = value
                     emit_control(control_id, control, depth)
                 else:
                     emit(value, depth)
+                index += 1
 
         def emit(node: dict[str, Any], depth: int = 0) -> None:
             state = node.get("state", "visible")
@@ -609,7 +656,7 @@ class V2SessionService:
                 if rect not in emitted and local_values(node):
                     emitted.add(rect)
                     label = compact(local_values(node)[0])
-                    lines.append(f"{'  ' * depth}- {label} [below viewport]")
+                    lines.append(f"{'  ' * depth}- {label} [BV]")
                 for control_id, control in control_owners.get(id(node), []):
                     emit_control(control_id, control, depth + 1)
                 return
@@ -708,7 +755,7 @@ class V2SessionService:
             raise ValueError("UNAVAILABLE_ACTION")
         text = await session.browser.disclosure_text(control["selector"])
         if text:
-            return session, f"## {control['label']} [control:{control_id}]\n\n{text}\n"
+            return session, f"## {control['label']} [{control_id}]\n\n{text}\n"
         await session.browser.expand_control(control["selector"])
         session.revision += 1
         session.page = await self._render(session, session.page.url)

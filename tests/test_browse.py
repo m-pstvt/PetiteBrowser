@@ -11,9 +11,9 @@ _get_complete_text = _MODULE._get_complete_text
 
 def test_complete_text_fetches_all_v2_chunks(monkeypatch):
     chunks = {
-        0: ("one two\n\n[text:t1; words:0-1/5]\n", {}),
-        2: ("three four\n\n[text:t1; words:2-3/5]\n", {}),
-        4: ("five\n\n[text:t1; words:4-4/5]\n", {}),
+        0: ("one two\n\n[t1;w:0-1/5]\n", {}),
+        2: ("three four\n\n[t1;w:2-3/5]\n", {}),
+        4: ("five\n\n[t1;w:4-4/5]\n", {}),
     }
 
     def fake_get(url, *, headers=None):
@@ -24,8 +24,8 @@ def test_complete_text_fetches_all_v2_chunks(monkeypatch):
     output, _ = _get_complete_text(
         "http://example.test/v2/pages/p1/text/t1",
         "t1",
-        "[text:t1; words:5]",
+        "[t1;w:5]",
         headers={"X-Session-Id": "s1"},
     )
 
-    assert output == "one two\n\nthree four\n\nfive\n\n[text:t1; words:0-4/5]\n"
+    assert output == "one two\n\nthree four\n\nfive\n\n[t1;w:0-4/5]\n"

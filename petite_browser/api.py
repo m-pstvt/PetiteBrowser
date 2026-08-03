@@ -41,6 +41,10 @@ class ItemQueryInput(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=20)
 
 
+class ResolveQueryInput(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=20)
+
+
 def outline_markdown(result: dict) -> str:
     """Format the compact API outline used by terminal clients."""
     lines = [f"# {result['title']}"]
@@ -316,6 +320,19 @@ def create_app(service: SessionService | None = None) -> FastAPI:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
         except KeyError as error:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.post("/v2/pages/{page_id}/resolve", response_class=PlainTextResponse)
+    async def v2_resolve(page_id: str, payload: ResolveQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v2_session_service.resolve(x_session_id, page_id, payload.ids)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_RESOLVE_REQUEST]") from error
 
     @app.get("/v2/pages/{page_id}/search", response_class=PlainTextResponse)
     async def v2_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):

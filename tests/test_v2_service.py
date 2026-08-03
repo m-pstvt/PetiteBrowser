@@ -77,7 +77,7 @@ def test_v2_service_creates_markdown_without_ocr():
 
     assert "Repeated items [block; items:4; fields:image,text,price]" in output
     assert "Lamp" in output
-    assert "  - Dimensions [control:b1]" in output
+    assert "  - Dimensions [b1]" in output
     assert "Main menu" not in output
     assert "Filters" not in output
     assert "Legal" not in output
@@ -175,7 +175,7 @@ def test_v2_service_control_returns_disclosure_content():
 
     _, output = run(service.expand_control(session.id, session.page.id, "b1"))
 
-    assert "## Dimensions [control:b1]" in output
+    assert "## Dimensions [b1]" in output
     assert "Width: 90cm" in output
     run(service.close_all())
 
@@ -192,8 +192,41 @@ def test_v2_text_search_returns_one_result_or_handle_choices():
     many = run(service.text_search(session.id, session.page.id, "dimensions"))
 
     assert "Dimensions: 50 x 4.7 x 15cm" in one
-    assert "[text:t6; words:0-8/9]" in one
+    assert "[t6;w:0-8/9]" in one
     assert "[matches:2]" in many
-    assert "[text:t6]" in many
-    assert "[text:t7]" in many
+    assert "[t6]" in many
+    assert "[t7]" in many
+    run(service.close_all())
+
+
+def test_v2_resolve_combines_text_link_and_media_handles():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.text = {"t6": "Dimensions: 50 x 4.7 x 15cm."}
+
+    output = run(service.resolve(session.id, session.page.id, ["t6", "l1", "m1"]))
+
+    assert "[t6] Dimensions: 50 x 4.7 x 15cm." in output
+    assert "[l1] https://example.test/product" in output
+    assert "[m1] alt: Cover · 100×100" in output
+    run(service.close_all())
+
+
+def test_v2_projection_merges_adjacent_paragraphs_before_shortening():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.text = {}
+    session.next_text = 1
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 300],
+        "children": [
+            {"tag": "p", "sourceTag": "p", "label": "", "text": "one two three four five six seven eight nine ten", "state": "visible", "rect": [0, 0, 500, 40], "children": []},
+            {"tag": "p", "sourceTag": "p", "label": "", "text": "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty", "state": "visible", "rect": [0, 45, 500, 40], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert "one two three four five… [t1;w:20]" in output
+    assert "\n- eleven twelve" not in output
     run(service.close_all())
