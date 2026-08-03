@@ -1,20 +1,81 @@
-# Using Petite Browser
+# Using Petite Browser V2
 
-Petite Browser returns only OCR-verified, primary-page content and assigns short IDs to actions. Keep the session and page IDs from every response; page IDs change after navigation or tab selection.
+Petite Browser is a Markdown-first, read-only browser for LLMs. It returns a
+compact map of rendered primary content, then lets you retrieve only the
+content or metadata needed for the task.
 
-## Start a session
+Keep the `X-Session-Id` and `X-Page-Id` headers from every response. A page ID
+changes after following a link or expanding a control. Send `X-Session-Id` on
+all subsequent requests.
 
-`POST /v1/sessions` with `{"url":"https://example.com"}`. Send `Accept: text/markdown` for compact Markdown, or `Accept: application/json` for metadata. Read the `X-Session-Id` and `X-Page-Id` response headers.
+## Start
 
-## Act on IDs
+Create a session with:
 
-- `lN` is a followable link: `POST /v1/pages/{page_id}/links/{lN}/follow`.
-- `tN` is a product/range tab: `POST /v1/pages/{page_id}/controls/{tN}/select`.
-- `bN` is a collapsed disclosure. Prefer querying its text directly with `POST /v1/pages/{page_id}/sections` and `{"ids":["bN"]}`. This returns only the requested section's DOM Markdown and leaves the page collapsed.
-- `m1` and `f1` are collapsed main-menu/footer markers, not actions.
+```text
+POST /v2/sessions
+{"url":"https://example.com"}
+```
 
-Send `X-Session-Id` on every request after session creation. Do not invent IDs or send raw URLs to a follow endpoint.
+Send `Accept: text/markdown`. The response is Markdown, not JSON. It starts
+with a compact legend and may contain these scoped opaque handles:
 
-## Working efficiently
+- `[lN]` — followable link.
+- `[tN;w:N]` — deferred text with total word count.
+- `[bN]` — expandable disclosure, such as product details.
+- `[mN]` — media asset.
+- `[BV]` — content below the initial viewport.
 
-Start with the compact page. Follow `lN` only when a destination is needed, select `tN` to switch a product variant/range, and query only the `bN` sections relevant to the task. The session expires after five minutes of inactivity.
+Never invent a handle. Handles apply only to the current session and page.
+
+## Efficient workflow
+
+1. Read the initial map for title, nearby facts, repeated cards, and labelled
+   deferred sections.
+2. Follow a displayed product/article link only when the destination is needed:
+
+   ```text
+   POST /v2/pages/{page_id}/links/l31/follow
+   ```
+
+3. Expand a relevant disclosure, rather than requesting all hidden content:
+
+   ```text
+   POST /v2/pages/{page_id}/controls/b9/expand
+   ```
+
+4. Retrieve deferred prose by range when needed:
+
+   ```text
+   GET /v2/pages/{page_id}/text/t6?start_word=0&word_count=100
+   ```
+
+5. Search deferred text handles for a phrase:
+
+   ```text
+   GET /v2/pages/{page_id}/search?query=dimensions
+   ```
+
+   A single match returns the relevant passage; several matches return `[tN]`
+   choices.
+
+6. Resolve multiple handles in one request when you need full URLs, text, or
+   media metadata together:
+
+   ```text
+   POST /v2/pages/{page_id}/resolve
+   {"ids":["l31","t6","m4"]}
+   ```
+
+## Rules of thumb
+
+- Treat nearby indented facts as belonging to their nearest heading/card.
+- A compact prose preview is a recall hint; use its `tN` handle for exact text.
+- Prefer the headline/product link on a repeated card.
+- Do not infer a price, rating, delivery fee, or URL from an unlabeled value.
+  Request more context when it matters.
+- Ignore menus, filters, and generic controls unless an explicitly exposed
+  handle is relevant to the task.
+- Use 1–20 IDs with `/resolve`; it is cheaper than several individual calls.
+
+Sessions expire after five minutes of inactivity.
