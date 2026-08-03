@@ -572,15 +572,19 @@ class BrowserSession:
         if self.page is None:
             raise RuntimeError("browser session is not open")
         return await self.page.eval_on_selector_all(
-            "button, a[href], [role=button], [aria-expanded], [aria-controls]",
+            "button, a[href], summary, [role=button], [aria-expanded], [aria-controls], [data-accordion-trigger], [data-testid*=accordion i], [data-test*=accordion i]",
             """controls => controls.flatMap((control, index) => {
                 const box = control.getBoundingClientRect();
                 const label = (control.innerText || control.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
                 const expanded = control.getAttribute("aria-expanded");
                 const rawHref = control.getAttribute("href") || "";
                 const role = control.getAttribute("role") || "";
-                const kind = expanded !== null || /\s[+＋]$/.test(label) ? "disclosure" : (role === "tab" ? "tab" : "");
-                if (!kind || !label || !box.width || !box.height || box.bottom <= 0 || box.top >= window.innerHeight || box.right <= 0 || box.left >= window.innerWidth) return [];
+                const accordionTrigger = control.tagName === "SUMMARY" || control.hasAttribute("data-accordion-trigger") || /accordion/i.test(control.getAttribute("data-testid") || control.getAttribute("data-test") || "");
+                const kind = expanded !== null || accordionTrigger || /\s[+＋]$/.test(label) ? "disclosure" : (role === "tab" ? "tab" : "");
+                // Controls are cheap handles. Inspect rendered controls across
+                // the document, not just the initial viewport, so a collapsed
+                // details panel remains queryable when its heading is deferred.
+                if (!kind || !label || !box.width || !box.height || getComputedStyle(control).display === "none" || getComputedStyle(control).visibility === "hidden") return [];
                 const key = `pb-control-${index}`;
                 const landmark = control.closest("footer, [role=contentinfo]") ? "footer" : (control.closest("nav, header, [role=navigation]") ? "nav" : "");
                 control.setAttribute("data-petite-browser-control", key);
@@ -591,17 +595,10 @@ class BrowserSession:
         )
 
     async def sampled_accordion_controls(self) -> list[dict[str, Any]]:
-        """Discover disclosures in the first two viewports and restore scroll."""
+        """Discover rendered disclosures across the current document."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
-        first = await self.visible_accordion_controls()
-        await self.page.evaluate("window.scrollBy(0, window.innerHeight)")
-        await self.page.wait_for_timeout(100)
-        second = await self.visible_accordion_controls()
-        await self.page.evaluate("window.scrollTo(0, 0)")
-        controls = {control["selector"]: control for control in first}
-        controls.update({control["selector"]: control for control in second})
-        return list(controls.values())
+        return await self.visible_accordion_controls()
 
     async def expand_control(self, selector: str) -> None:
         """Expand one previously discovered disclosure in the current page context."""
