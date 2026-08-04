@@ -180,11 +180,16 @@ Use `repeating_block` rather than a generic `list` whenever items share a card,
 grid, row, or table-record pattern. The block's label identifies the collection
 and its schema makes the repeated structure explicit to the LLM. This lets a
 caller reason about "each product" without treating every field as unrelated
-page text.
+page text. Treat the block as a template diff: values shared by every child are
+removed from the individual items and useful facts are emitted once as
+`Shared: ...`. Pure template language such as `From` and carousel position
+counters are omitted. Values that vary remain attached to their item. A price
+shared by every item is retained once under `Shared`, rather than discarded.
 
 ```md
 ## Search results [block:g1; items:48; fields:title,price,rating,availability,actions]
 
+- Shared: Free delivery
 - Trail shoes · £90 [l4]
 
 [expand:x1; remaining:47]

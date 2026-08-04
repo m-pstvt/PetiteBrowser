@@ -106,7 +106,7 @@ class BrowserSession:
         return dismissed
 
     async def hydrate_lazy_content(self, *, max_steps: int = 12, wait_ms: int = 120) -> dict[str, int | bool]:
-        """Briefly scroll pages containing several explicit loading markers.
+        """Briefly stabilize dynamic collections and scroll explicit loaders.
 
         Product grids often render all card containers immediately but defer
         their images and text until they approach the viewport. Hydration is
@@ -118,7 +118,8 @@ class BrowserSession:
         max_steps = max(1, min(max_steps, 20))
         wait_ms = max(25, min(wait_ms, 500))
         state_script = r"""() => {
-            const root = document.querySelector('main, [role="main"], article') || document.body;
+            const root = document.querySelector('main') || document.querySelector('[role="main"]')
+                || document.querySelector('article') || document.body;
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const marker = element => {
                 const named = clean(element.getAttribute?.('alt') || element.getAttribute?.('aria-label') || '');
@@ -129,19 +130,46 @@ class BrowserSession:
             };
             const markers = [...root.querySelectorAll('[aria-busy="true"], [alt], [aria-label], span, div, p')]
                 .filter(marker).length;
+            const dynamicShells = root.querySelectorAll(
+                '[aria-roledescription="carousel"], [class*="carousel" i], [class*="swiper" i], [class*="slick-" i], [data-testid*="carousel" i]'
+            ).length;
+            const signature = [clean(root.innerText).length, root.querySelectorAll('a[href]').length,
+                root.querySelectorAll('img[src], img[srcset]').length].join(':');
             return {
                 markers,
+                dynamic_shells: dynamicShells,
+                signature,
                 y: window.scrollY,
                 height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
                 viewport: window.innerHeight,
             };
         }"""
         initial = await self.page.evaluate(state_script)
+        markers_before = initial["markers"]
+        stabilization_steps = 0
+        if initial.get("dynamic_shells", 0):
+            previous_signature = initial.get("signature", "")
+            stable_samples = 0
+            minimum_observation = min(10, max_steps)
+            # A carousel shell frequently renders before its fetched cards.
+            # Require a small minimum observation window, then stop as soon as
+            # its text/link/image signature is stable twice in succession.
+            for _ in range(min(max_steps, 12)):
+                await self.page.wait_for_timeout(max(200, wait_ms))
+                stabilization_steps += 1
+                current = await self.page.evaluate(state_script)
+                signature = current.get("signature", "")
+                stable_samples = stable_samples + 1 if signature == previous_signature else 0
+                previous_signature = signature
+                initial = current
+                if stabilization_steps >= minimum_observation and stable_samples >= 2:
+                    break
         if initial["markers"] < 3:
-            return {"attempted": False, "steps": 0, "markers_before": initial["markers"], "markers_after": initial["markers"]}
+            return {"attempted": bool(stabilization_steps), "steps": stabilization_steps,
+                    "markers_before": markers_before, "markers_after": initial["markers"]}
 
         original_y = initial["y"]
-        steps = 0
+        steps = stabilization_steps
         current = initial
         try:
             for step in range(1, max_steps + 1):
@@ -162,7 +190,7 @@ class BrowserSession:
         return {
             "attempted": True,
             "steps": steps,
-            "markers_before": initial["markers"],
+            "markers_before": markers_before,
             "markers_after": final["markers"],
         }
 
@@ -558,7 +586,8 @@ class BrowserSession:
             };
             // When a page declares its primary content, use it as the map
             // root. Many commerce headers are div-based rather than nav tags.
-            const root = document.querySelector('main, [role="main"], article') || document.body;
+            const root = document.querySelector('main') || document.querySelector('[role="main"]')
+                || document.querySelector('article') || document.body;
             let tree = walk(root);
             if (!tree && root !== document.body) {
                 visited = 0;

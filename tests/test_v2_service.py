@@ -651,3 +651,57 @@ def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
     resolved = run(service.resolve(session.id, session.page.id, ["l1"]))
     assert "TV — https://news.test/tv" in resolved
     run(service.close_all())
+
+
+def test_v2_repeating_carousel_diffs_template_and_uses_accessible_product_titles():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    def card(index: int, name: str, price: str) -> dict:
+        link_id = f"l{20 + index}"
+        return {"tag": "group", "sourceTag": "li", "label": "", "text": f"{index} / 3", "state": "visible", "rect": [index * 300, 0, 280, 400], "children": [
+            {"tag": "a", "sourceTag": "a", "label": f"Select to navigate to {name}", "text": "", "link_id": link_id, "state": "visible", "rect": [index * 300, 0, 280, 400], "children": [
+                {"tag": "group", "sourceTag": "div", "label": "", "text": "", "link_id": link_id, "state": "visible", "rect": [0, 0, 200, 40], "children": [
+                    {"tag": "span", "sourceTag": "span", "label": "", "text": "Clarks School", "link_id": link_id, "state": "visible", "rect": [0, 0, 100, 20], "children": []},
+                    {"tag": "span", "sourceTag": "span", "label": "", "text": name, "link_id": link_id, "state": "visible", "rect": [0, 20, 160, 20], "children": []},
+                ]},
+                {"tag": "span", "sourceTag": "span", "label": "", "text": "Kids School Shoes", "link_id": link_id, "state": "visible", "rect": [0, 50, 140, 20], "children": []},
+                {"tag": "span", "sourceTag": "span", "label": "", "text": f"and now it's {price}: {price}", "link_id": link_id, "state": "visible", "rect": [0, 80, 140, 20], "children": []},
+            ]},
+        ]}
+
+    cards = [card(1, "Feather Shine Kid", "£25.00"), card(2, "Dance Beam Kid", "£27.00"), card(3, "Daze Step Youth", "£48.00")]
+    session.page.links.update({f"l{20 + index}": f"https://example.test/product-{index}" for index in range(1, 4)})
+    session.page.link_labels.update({f"l{20 + index}": name for index, name in enumerate(("Feather Shine Kid", "Dance Beam Kid", "Daze Step Youth"), 1)})
+    session.page.geometry = {"tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 900, 500],
+                             "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["image", "text", "price"]}, "children": cards}
+
+    output = service._markdown(session)
+
+    assert "Shared: Clarks School · Kids School Shoes" in output
+    assert "Feather Shine Kid · £25.00 [l21]" in output
+    assert "Dance Beam Kid · £27.00 [l22]" in output
+    assert "Daze Step Youth · £48.00 [l23]" in output
+    assert "Select to navigate" not in output
+    assert "1 / 3" not in output
+    run(service.close_all())
+
+
+def test_v2_repeating_block_factors_shared_price_but_drops_from_template():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {"tag": "ul", "sourceTag": "ul", "label": "", "text": "", "state": "visible", "rect": [0, 0, 900, 300],
+                             "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["text", "price"]}, "children": [
+        {"tag": "li", "sourceTag": "li", "label": "", "text": "", "state": "visible", "rect": [0, 0, 280, 250], "children": [
+            {"tag": "span", "sourceTag": "span", "label": "", "text": "From", "state": "visible", "rect": [0, 0, 40, 20], "children": []},
+            {"tag": "span", "sourceTag": "span", "label": "", "text": name, "state": "visible", "rect": [0, 30, 180, 20], "children": []},
+            {"tag": "span", "sourceTag": "span", "label": "", "text": "£7", "state": "visible", "rect": [0, 60, 60, 20], "children": []},
+        ]} for name in ("Deal One", "Deal Two", "Deal Three")
+    ]}
+
+    output = service._markdown(session)
+
+    assert "Shared: £7" in output
+    assert "From" not in output
+    assert "Deal One" in output and "Deal Two" in output and "Deal Three" in output
+    run(service.close_all())

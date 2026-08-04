@@ -36,6 +36,12 @@ def _good_link_label(value: str) -> bool:
     ))
 
 
+def _clean_link_label(value: str) -> str:
+    value = " ".join((value or "").split())
+    match = re.fullmatch(r"select to navigate to\s+(.+)", value, re.I)
+    return match.group(1).strip() if match else value
+
+
 class V2SessionExpiredError(KeyError):
     pass
 
@@ -114,7 +120,7 @@ class V2SessionService:
             session.link_ids_by_url[href] = link_id
             session.stable_links[link_id] = href
         current = session.stable_link_labels.get(link_id, "")
-        label = " ".join((label or "").split())
+        label = _clean_link_label(label)
         if label and (not current or (_good_link_label(label) and not _good_link_label(current)) or len(label) > len(current)):
             session.stable_link_labels[link_id] = label
         return link_id
@@ -654,6 +660,25 @@ class V2SessionService:
         def placeholder_text(value: str) -> bool:
             return bool(re.fullmatch(r"(?:loading|loading[.…]+|please wait)", " ".join(value.split()), re.IGNORECASE))
 
+        def semantic_value(value: str) -> str:
+            """Remove control prose while retaining the fact it describes."""
+            value = " ".join((value or "").split())
+            if re.fullmatch(r"\d+\s*/\s*\d+", value):
+                return ""
+            navigation = re.fullmatch(r"select to navigate to\s+(.+)", value, re.I)
+            if navigation:
+                return navigation.group(1).strip()
+            accessible_price = re.fullmatch(r"and now (?:it(?:'s| is) ).*?:\s*(.+)", value, re.I)
+            if accessible_price and re.search(r"[$£€]\s?\d", accessible_price.group(1)):
+                return accessible_price.group(1).strip()
+            simple_price = re.fullmatch(r"and now (?:it(?:'s| is) )(?:between\s+)?(.+)", value, re.I)
+            if simple_price and re.search(r"[$£€]\s?\d", simple_price.group(1)):
+                return simple_price.group(1).strip()
+            return value
+
+        def repeated_template_noise(value: str) -> bool:
+            return bool(re.fullmatch(r"(?:from|item|product|slide)", value, re.I))
+
         def comparable(value: str) -> str:
             return re.sub(r"[^a-z0-9]+", "", value.casefold())
 
@@ -695,8 +720,7 @@ class V2SessionService:
             def visit(current: dict[str, Any]) -> None:
                 if (current.get("sourceTag") or current.get("tag")) == "img":
                     return
-                value = current.get("contentText") or current.get("label") or current.get("text") or ""
-                value = " ".join(value.split())
+                value = semantic_value(current.get("contentText") or current.get("label") or current.get("text") or "")
                 if (value and not placeholder_text(value)
                         and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value)
                         and value not in values):
@@ -736,16 +760,22 @@ class V2SessionService:
             return found
 
         def item_title(node: dict[str, Any]) -> str:
-            tag = node.get("sourceTag") or node.get("tag") or ""
-            if re.fullmatch(r"h[1-6]", tag):
-                values = local_values(node)
-                return values[0] if values else ""
-            for child in node.get("children", []):
-                found = item_title(child)
-                if found:
-                    return found
-            values = local_values(node)
-            return values[0] if values else ""
+            candidates: list[tuple[int, int, str]] = []
+
+            def visit(current: dict[str, Any]) -> None:
+                tag = current.get("sourceTag") or current.get("tag") or ""
+                value = semantic_value(current.get("contentText") or current.get("label") or current.get("text") or "")
+                if (value and not repeated_template_noise(value) and not re.fullmatch(r"[$£€]\s?\d+(?:[.,]\d+)?(?:\s*[-–]\s*[$£€]?\d+(?:[.,]\d+)?)?", value)
+                        and not placeholder_text(value)):
+                    priority = 4 if re.fullmatch(r"h[1-6]", tag) else 3 if current.get("link_id") else 2 if tag == "img" else 1
+                    # Prefer concise labels over an accessible name containing
+                    # the entire card, while retaining enough words for a name.
+                    candidates.append((priority, -abs(min(len(value.split()), 20) - 4), value))
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return max(candidates, default=(0, 0, ""))[2]
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
             candidates: list[tuple[int, float, int, str]] = []
@@ -1021,6 +1051,15 @@ class V2SessionService:
                 lines.append(f"{'  ' * depth}- Repeated items [block; items:{repeat['items']}; fields:{core}]")
                 children = node.get("children", [])
                 member_indexes = repeat.get("indexes", list(range(len(node.get("children", [])))))
+                members = [children[index] for index in member_indexes if index < len(children)]
+                member_values = [local_values(member) for member in members]
+                common_values: set[str] = set.intersection(
+                    *({comparable(value) for value in values if value} for values in member_values)
+                ) if member_values else set()
+                shared = [value for value in member_values[0]
+                          if comparable(value) in common_values and not repeated_template_noise(value)] if member_values else []
+                if shared:
+                    lines.append(f"{'  ' * (depth + 1)}- Shared: {' · '.join(compact(value) for value in shared)}")
                 primary = node is primary_repeat_node
                 limit = 100 if primary else max_items
                 detailed_visible = 0
@@ -1031,18 +1070,22 @@ class V2SessionService:
                     child = children[child_index]
                     detailed = not primary or (child.get("state", "visible") == "visible" and detailed_visible < max_items)
                     if detailed:
-                        values = [compact(value) for value in local_values(child)]
+                        values = [compact(value) for value in local_values(child)
+                                  if comparable(value) not in common_values]
                         detailed_visible += int(primary)
                     else:
                         title = item_title(child)
                         values = [compact(title)] if title else []
-                    if values:
-                        link = primary_link_id(child)
+                    link = primary_link_id(child)
+                    if not values and link:
+                        title = item_title(child)
+                        values = [compact(title)] if title else []
+                    media_values = image_tokens(child, [*values, *shared])[:3] if detailed else []
+                    if values or media_values:
                         if link and link in session.introduced_links:
                             known = comparable(session.page.link_labels.get(link, ""))
                             values = [value for value in values if comparable(value) != known] or values
                         suffix = link_suffix(link)
-                        media_values = image_tokens(child, values)[:3] if detailed else []
                         contextual_ids = contextual_route_links(child, link)
                         contextual_labels = {comparable(route_labels.get(link_id, "")) for link_id in contextual_ids}
                         values = [value for value in values if comparable(value) not in contextual_labels]
@@ -1056,7 +1099,7 @@ class V2SessionService:
                 for control_id, control in control_owners.get(id(node), []):
                     emit_control(control_id, control, depth + 1)
                 return
-            value = node.get("label") or node.get("text") or ""
+            value = semantic_value(node.get("label") or node.get("text") or "")
             if citation_fragment(value):
                 value = ""
             tag = source_tag
