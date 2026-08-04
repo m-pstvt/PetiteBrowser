@@ -143,7 +143,9 @@ def main() -> int:
             "max_total_results": args.max_results,
             "max_uses": 2,
         }
-    if hostname:
+    # Exact URLs may legitimately redirect across sibling domains (for example
+    # bbc.com to bbc.co.uk), so only constrain discovery searches by domain.
+    if hostname and args.control == "search":
         parameters["allowed_domains"] = [hostname]
     tool_type = f"openrouter:web_{args.control}"
     web_tool = {"type": tool_type, "parameters": parameters}
@@ -187,7 +189,7 @@ def main() -> int:
         "cost": web_usage_raw.get("cost"),
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "engine": engine,
-        "allowed_domain": hostname,
+        "allowed_domain": hostname if args.control == "search" else None,
     }
 
     petite_tokens = petite_result["usage"]["total_tokens"]

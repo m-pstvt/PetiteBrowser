@@ -72,8 +72,9 @@ export OPENROUTER_API_KEY='your-key'
   --engine openrouter
 ```
 
-The control is restricted to the input URL's domain and tool use is forced with
-`tool_choice=required`. The script records tokens, cost, annotations, tool-use
+Tool use is forced with `tool_choice=required`. Exact fetches permit normal URL
+redirects (such as `bbc.com` to `bbc.co.uk`); discovery searches are restricted
+to the input domain. The script records tokens, cost, annotations, tool-use
 metadata, and answers in `benchmark/openrouter-results.jsonl`.
 
 Use `--control search --engine auto` only for a separate discoverability test.
