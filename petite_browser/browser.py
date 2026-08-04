@@ -356,6 +356,7 @@ class BrowserSession:
             raise RuntimeError("browser session is not open")
         return await self.page.evaluate(r"""({viewportOnly, maxNodes}) => {
             const semanticTags = new Set(['main', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'figure', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+            const atomicTextTags = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'figcaption', 'dt', 'dd', 'th', 'td']);
             const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, nav, footer, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             let visited = 0;
@@ -388,6 +389,12 @@ class BrowserSession:
                 if (/^(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)$/.test(directText)) directText = '';
                 const tag = element.tagName.toLowerCase();
                 const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
+                // Direct text plus recursively collected children changes
+                // inline order: "role in <a>Film</a> (1988)" becomes
+                // "role in (1988) Film". Preserve the rendered text of
+                // atomic prose nodes while retaining anchor children for
+                // their navigation metadata.
+                const contentText = atomicTextTags.has(tag) ? clean(element.innerText).slice(0, 12000) : '';
                 const semantic = semanticTags.has(tag) || tag === 'a' || !!element.getAttribute('role');
                 if (!semantic && !directText && !label && children.length === 0) return null;
                 // Wrapper elements with a single surviving child add no visual
@@ -408,6 +415,7 @@ class BrowserSession:
                     // projector, not geometry collection, decides its brief
                     // five-word preview.
                     text: directText.slice(0, 12000),
+                    contentText,
                     // Preserve the nearest anchor on nested title spans as
                     // well as on the <a> itself. Some result cards collapse
                     // the anchor wrapper during geometry simplification.

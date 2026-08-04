@@ -232,6 +232,36 @@ def test_v2_projection_merges_adjacent_paragraphs_before_shortening():
     run(service.close_all())
 
 
+def test_v2_projection_preserves_inline_link_text_order_in_text_handle():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.text = {}
+    session.next_text = 1
+    full_text = (
+        "Khan began his acting career with a supporting role in Biwi Ho To Aisi (1988), "
+        "followed by his breakthrough in Maine Pyar Kiya (1989), which earned an award."
+    )
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 300],
+        "children": [{
+            "tag": "p", "sourceTag": "p", "label": "",
+            "text": "Khan began his acting career with a supporting role in (1988), followed by his breakthrough in (1989), which earned an award.",
+            "contentText": full_text,
+            "state": "visible", "rect": [0, 0, 700, 80],
+            "children": [
+                {"tag": "a", "sourceTag": "a", "label": "", "text": "Biwi Ho To Aisi", "link_id": "l1", "children": []},
+                {"tag": "a", "sourceTag": "a", "label": "", "text": "Maine Pyar Kiya", "link_id": "l2", "children": []},
+            ],
+        }],
+    }
+
+    output = service._markdown(session)
+
+    assert "Khan began his acting career… [t1;w:28]" in output
+    assert session.page.text["t1"] == full_text
+    run(service.close_all())
+
+
 def test_v2_projection_does_not_flatten_repeated_article_sections():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

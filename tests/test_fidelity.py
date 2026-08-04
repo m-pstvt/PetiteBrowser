@@ -65,6 +65,27 @@ def test_geometry_atoms_expose_paragraph_and_heading_without_wrapper_duplicate()
     ]
 
 
+def test_geometry_atoms_prefer_ordered_content_text_over_split_inline_children():
+    tree = {
+        "tag": "p",
+        "sourceTag": "p",
+        "text": "Khan had a role in (1988), followed by",
+        "contentText": "Khan had a role in Biwi Ho To Aisi (1988), followed by Maine Pyar Kiya.",
+        "children": [
+            {"tag": "a", "sourceTag": "a", "text": "Biwi Ho To Aisi", "children": []},
+            {"tag": "a", "sourceTag": "a", "text": "Maine Pyar Kiya", "children": []},
+        ],
+    }
+
+    assert geometry_atoms(tree) == [
+        TextAtom(
+            "paragraph",
+            "Khan had a role in Biwi Ho To Aisi (1988), followed by Maine Pyar Kiya.",
+            "root",
+        )
+    ]
+
+
 def test_fidelity_report_applies_ninety_percent_recall_threshold():
     reference = [TextAtom("paragraph", "Alpha beta"), TextAtom("paragraph", "Gamma delta")]
     petite = [TextAtom("paragraph", "Alpha beta"), TextAtom("paragraph", "Gamma delta")]

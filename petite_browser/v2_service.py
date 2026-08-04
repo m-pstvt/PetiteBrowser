@@ -446,10 +446,12 @@ class V2SessionService:
         def local_values(node: dict[str, Any]) -> list[str]:
             values: list[str] = []
             def visit(current: dict[str, Any]) -> None:
-                value = current.get("label") or current.get("text") or ""
+                value = current.get("contentText") or current.get("label") or current.get("text") or ""
                 value = " ".join(value.split())
                 if value and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value) and value not in values:
                     values.append(value)
+                if current.get("contentText"):
+                    return
                 for child in current.get("children", []):
                     visit(child)
             visit(node)
@@ -459,7 +461,7 @@ class V2SessionService:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
 
         def paragraph_value(node: dict[str, Any]) -> str:
-            return " ".join(local_values(node))
+            return " ".join((node.get("contentText") or " ".join(local_values(node))).split())
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
             candidates: list[tuple[int, float, int, str]] = []

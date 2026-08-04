@@ -200,6 +200,9 @@ def markdown_atoms(markdown: str, *, include_navigation: bool = False) -> list[T
 
 
 def _geometry_text(node: dict[str, Any]) -> str:
+    content_text = " ".join((node.get("contentText") or "").split())
+    if content_text:
+        return content_text
     values: list[str] = []
 
     def visit(current: dict[str, Any]) -> None:
