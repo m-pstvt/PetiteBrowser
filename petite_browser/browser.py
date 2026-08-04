@@ -105,6 +105,67 @@ class BrowserSession:
             return dismissed
         return dismissed
 
+    async def hydrate_lazy_content(self, *, max_steps: int = 12, wait_ms: int = 120) -> dict[str, int | bool]:
+        """Briefly scroll pages containing several explicit loading markers.
+
+        Product grids often render all card containers immediately but defer
+        their images and text until they approach the viewport. Hydration is
+        conditional and bounded so normal articles do not pay for a full-page
+        scroll. The user's original scroll position is always restored.
+        """
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        max_steps = max(1, min(max_steps, 20))
+        wait_ms = max(25, min(wait_ms, 500))
+        state_script = r"""() => {
+            const root = document.querySelector('main, [role="main"], article') || document.body;
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const marker = element => {
+                const named = clean(element.getAttribute?.('alt') || element.getAttribute?.('aria-label') || '');
+                const text = element.children.length ? '' : clean(element.textContent);
+                return element.getAttribute?.('aria-busy') === 'true'
+                    || /^(?:loading|loading[.…]+|please wait)$/i.test(named)
+                    || /^(?:loading|loading[.…]+|please wait)$/i.test(text);
+            };
+            const markers = [...root.querySelectorAll('[aria-busy="true"], [alt], [aria-label], span, div, p')]
+                .filter(marker).length;
+            return {
+                markers,
+                y: window.scrollY,
+                height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+                viewport: window.innerHeight,
+            };
+        }"""
+        initial = await self.page.evaluate(state_script)
+        if initial["markers"] < 3:
+            return {"attempted": False, "steps": 0, "markers_before": initial["markers"], "markers_after": initial["markers"]}
+
+        original_y = initial["y"]
+        steps = 0
+        current = initial
+        try:
+            for step in range(1, max_steps + 1):
+                bottom = max(0, current["height"] - current["viewport"])
+                target = min(bottom, step * current["viewport"])
+                if step > 1 and target <= current["y"]:
+                    break
+                await self.page.evaluate("y => window.scrollTo(0, y)", target)
+                await self.page.wait_for_timeout(wait_ms)
+                steps += 1
+                current = await self.page.evaluate(state_script)
+                if target >= bottom:
+                    break
+        finally:
+            await self.page.evaluate("y => window.scrollTo(0, y)", original_y)
+            await self.page.wait_for_timeout(min(wait_ms, 100))
+        final = await self.page.evaluate(state_script)
+        return {
+            "attempted": True,
+            "steps": steps,
+            "markers_before": initial["markers"],
+            "markers_after": final["markers"],
+        }
+
     async def visible_repeating_blocks(self) -> list[dict[str, Any]]:
         """Detect repeated visible card/grid/row siblings in the DOM."""
         if self.page is None:

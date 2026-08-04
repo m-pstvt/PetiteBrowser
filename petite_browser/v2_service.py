@@ -210,6 +210,7 @@ class V2SessionService:
             await browser.open()
             final_url = await browser.navigate(url)
             await browser.dismiss_transient_overlays()
+            await browser.hydrate_lazy_content()
             now = self._now()
             session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
             session.page = await self._render(session, final_url)
@@ -238,6 +239,7 @@ class V2SessionService:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         final_url = await session.browser.navigate(target)
         await session.browser.dismiss_transient_overlays()
+        await session.browser.hydrate_lazy_content()
         session.revision += 1
         session.page = await self._render(session, final_url)
         return session, self._markdown(session)
@@ -443,12 +445,17 @@ class V2SessionService:
                 by_text[value] = text_id
             return f"{first_words(value)}… [{text_id};w:{len(value.split())}]"
 
+        def placeholder_text(value: str) -> bool:
+            return bool(re.fullmatch(r"(?:loading|loading[.…]+|please wait)", " ".join(value.split()), re.IGNORECASE))
+
         def local_values(node: dict[str, Any]) -> list[str]:
             values: list[str] = []
             def visit(current: dict[str, Any]) -> None:
                 value = current.get("contentText") or current.get("label") or current.get("text") or ""
                 value = " ".join(value.split())
-                if value and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value) and value not in values:
+                if (value and not placeholder_text(value)
+                        and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value)
+                        and value not in values):
                     values.append(value)
                 if current.get("contentText"):
                     return

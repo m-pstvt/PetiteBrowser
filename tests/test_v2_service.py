@@ -12,6 +12,7 @@ def run(awaitable):
 class FakeV2Browser:
     def __init__(self, **kwargs):
         self.closed = False
+        self.hydrations = 0
 
     async def open(self):
         return self
@@ -21,6 +22,10 @@ class FakeV2Browser:
 
     async def dismiss_transient_overlays(self):
         return {"cookie": False, "newsletter": False}
+
+    async def hydrate_lazy_content(self):
+        self.hydrations += 1
+        return {"attempted": False, "steps": 0, "markers_before": 0, "markers_after": 0}
 
     async def title(self):
         return "Products"
@@ -91,6 +96,7 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "Notebook — £15 (was £20) · New · 2 Colours" in expanded
     assert "[media:m1]" not in output
     assert "application/json" not in output
+    assert session.browser.hydrations == 1
     run(service.close_all())
 
 
@@ -259,6 +265,29 @@ def test_v2_projection_preserves_inline_link_text_order_in_text_handle():
 
     assert "Khan began his acting career… [t1;w:28]" in output
     assert session.page.text["t1"] == full_text
+    run(service.close_all())
+
+
+def test_v2_projection_suppresses_loading_only_below_viewport_nodes():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 4000],
+        "children": [
+            {"tag": "article", "sourceTag": "article", "label": "", "text": "", "state": "visible", "rect": [0, 0, 300, 300], "children": [
+                {"tag": "h2", "sourceTag": "h2", "label": "", "text": "Cedar mugs", "state": "visible", "rect": [0, 0, 200, 30], "children": []},
+            ]},
+            {"tag": "img", "sourceTag": "img", "label": "Loading", "text": "", "state": "below_viewport", "rect": [0, 2000, 300, 300], "children": []},
+            {"tag": "group", "sourceTag": "div", "label": "", "text": "", "state": "below_viewport", "rect": [0, 2400, 300, 300], "children": [
+                {"tag": "span", "sourceTag": "span", "label": "", "text": "Loading…", "state": "below_viewport", "rect": [0, 2400, 100, 20], "children": []},
+            ]},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert "Cedar mugs" in output
+    assert "Loading" not in output
     run(service.close_all())
 
 
