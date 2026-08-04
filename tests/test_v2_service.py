@@ -522,6 +522,49 @@ def test_v2_projection_suppresses_loading_only_below_viewport_nodes():
     run(service.close_all())
 
 
+def test_v2_projection_uses_one_below_viewport_section_and_indexes_primary_block():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    def product(index: int) -> dict:
+        state = "visible" if index <= 3 else "below_viewport"
+        y = 100 + index * 220
+        return {
+            "tag": "article", "sourceTag": "article", "label": "", "text": "", "state": state, "rect": [0, y, 600, 200],
+            "children": [
+                {"tag": "h2", "sourceTag": "h2", "label": "", "text": f"Product {index}", "state": state, "rect": [0, y, 300, 30], "children": [
+                    {"tag": "a", "sourceTag": "a", "label": "", "text": f"Product {index}", "link_id": f"l{index}", "state": state, "rect": [0, y, 300, 30], "children": []},
+                ]},
+                {"tag": "p", "sourceTag": "p", "label": "", "text": f"£{index}", "state": state, "rect": [0, y + 40, 100, 20], "children": []},
+                {"tag": "p", "sourceTag": "p", "label": "", "text": f"Description for product {index}", "state": state, "rect": [0, y + 70, 400, 20], "children": []},
+            ],
+        }
+
+    products = [product(index) for index in range(1, 16)]
+    session.page.links = {f"l{index}": f"https://example.test/products/{index}" for index in range(1, 16)}
+    session.page.link_labels = {f"l{index}": f"Product {index}" for index in range(1, 16)}
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 5000],
+        "children": [
+            {"tag": "section", "sourceTag": "section", "label": "", "text": "Products", "state": "visible", "rect": [0, 50, 700, 3500],
+             "repeat": {"items": 15, "indexes": list(range(15)), "core": ["heading", "image", "price"]}, "children": products},
+            {"tag": "section", "sourceTag": "section", "label": "", "text": "Delivery information", "state": "below_viewport", "rect": [0, 3700, 700, 300], "children": []},
+            {"tag": "section", "sourceTag": "section", "label": "", "text": "About the company", "state": "below_viewport", "rect": [0, 4100, 700, 300], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert output.count("[BV]") == 1
+    assert "## Below viewport [BV]" in output
+    assert "Delivery information" in output and "About the company" in output
+    assert "Product 15 [l15]" in output
+    assert "Description for product 3" in output
+    assert "Description for product 15" not in output
+    assert "more items [deferred]" not in output
+    run(service.close_all())
+
+
 def test_v2_projection_does_not_flatten_repeated_article_sections():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

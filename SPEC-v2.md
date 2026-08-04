@@ -59,9 +59,10 @@ expandable or unavailable handle with a reason.
 
 Only the initial viewport is returned by default. Content below it is retained
 in the page model as deferred content, not discarded. This avoids arbitrary
-scrolling and keeps initial responses bounded. `[BV]` is an outline marker,
-not content: it says that the labelled branch exists below the viewport and is
-searchable without including its body in the initial response.
+scrolling and keeps initial responses bounded. Emit at most one
+`## Below viewport [BV]` section containing a short outline of meaningful
+offscreen sections; never suffix every offscreen node with `[BV]`. The stored
+offscreen body remains searchable without being included initially.
 
 ### 3.1 Transient overlays
 
@@ -121,6 +122,12 @@ than blindly trusting DOM order. Exact pixel ordering is not an API contract.
 - For lists, include the count and enough visible items to identify the right
   one. Each returned item keeps its own label, summary, price-like values, and
   actions together.
+- Select at most one primary repeating block: the strongest product grid,
+  search results, news feed, or equivalent central collection. For up to 100
+  available items, retain every title/headline and primary link even below the
+  viewport. Keep full nearby fields only for its visible items. Other repeating
+  blocks remain bounded normally so reviews, recommendations, and chrome do not
+  dominate the response.
 
 ### 4.2 Demarcation rules
 

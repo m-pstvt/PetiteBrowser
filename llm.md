@@ -24,7 +24,8 @@ with a compact legend and may contain these scoped opaque handles:
 - `[tN;w:N]` — deferred text with total word count.
 - `[bN]` — expandable disclosure, such as product details.
 - `[mN]` — media asset.
-- `[BV]` — a section exists below the initial viewport; its body was not sent.
+- `## Below viewport [BV]` — one outline of offscreen sections whose bodies
+  were not sent; search still covers their stored content.
 
 Never invent a handle. Handles apply only to the current session and page.
 Useful images appear in place as `alt text [mN]`; a linked image may also have
@@ -74,6 +75,8 @@ Useful images appear in place as `alt text [mN]`; a linked image may also have
 ## Rules of thumb
 
 - Treat nearby indented facts as belonging to their nearest heading/card.
+- The primary results/feed block may list up to 100 titles and links; only its
+  visible items retain full details.
 - A compact prose preview is a recall hint; use its `tN` handle for exact text.
 - Prefer the headline/product link on a repeated card.
 - Do not infer a price, rating, delivery fee, or URL from an unlabeled value.

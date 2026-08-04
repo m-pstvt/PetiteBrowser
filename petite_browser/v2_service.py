@@ -650,21 +650,21 @@ class V2SessionService:
                 visit(child)
             return found
 
+        def item_title(node: dict[str, Any]) -> str:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            if re.fullmatch(r"h[1-6]", tag):
+                values = local_values(node)
+                return values[0] if values else ""
+            for child in node.get("children", []):
+                found = item_title(child)
+                if found:
+                    return found
+            values = local_values(node)
+            return values[0] if values else ""
+
         def primary_link_id(node: dict[str, Any]) -> str | None:
             candidates: list[tuple[int, float, int, str]] = []
-
-            def heading_text(current: dict[str, Any]) -> str:
-                tag = current.get("sourceTag") or current.get("tag") or ""
-                if re.fullmatch(r"h[1-6]", tag):
-                    values = local_values(current)
-                    return values[0] if values else ""
-                for child in current.get("children", []):
-                    found = heading_text(child)
-                    if found:
-                        return found
-                return ""
-
-            card_title = heading_text(node) or (local_values(node)[0] if local_values(node) else "")
+            card_title = item_title(node)
 
             def similarity(left: str, right: str) -> float:
                 left = re.sub(r"[^a-z0-9]+", "", left.casefold())[:180]
@@ -778,7 +778,49 @@ class V2SessionService:
         if len(left_controls) >= 3:
             sidebar_edge = max((control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] for control in left_controls)
 
-        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media · BV below viewport]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
+        def heading_count(node: dict[str, Any]) -> int:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in node.get("children", []))
+
+        def usable_repeat(node: dict[str, Any]) -> dict[str, Any] | None:
+            pattern_repeat = fallback_repeats.get(id(node))
+            repeat = node.get("repeat") or pattern_repeat
+            if not repeat or repeat.get("items", 0) < 3:
+                return None
+            children = node.get("children", [])
+            indexes = repeat.get("indexes", list(range(len(children))))
+            members = [children[index] for index in indexes if index < len(children)]
+            if ("indexes" in repeat and len(members) < 3) or any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members):
+                return None
+            source_tag = node.get("sourceTag") or node.get("tag")
+            core = set(repeat.get("core", []))
+            if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core:
+                return None
+            return repeat
+
+        primary_repeat_node: dict[str, Any] | None = None
+        primary_repeat_score = float("-inf")
+
+        def select_primary_repeat(node: dict[str, Any]) -> None:
+            nonlocal primary_repeat_node, primary_repeat_score
+            repeat = usable_repeat(node)
+            if repeat:
+                core = set(repeat.get("core", []))
+                rect = (list(node.get("rect") or []) + [0, 0, 0, 0])[:4]
+                width_ratio = rect[2] / max(1, root_width)
+                richness = 100 * int("price" in core) + 70 * int("heading" in core) + 30 * int("image" in core) + 15 * int("long_text" in core)
+                count = min(100, repeat.get("items", 0))
+                score = richness + min(20, count) * 2 + count * 0.1 + width_ratio * 20 - max(0, rect[1]) * 0.001
+                if score > primary_repeat_score:
+                    primary_repeat_node, primary_repeat_score = node, score
+            for child in node.get("children", []):
+                select_primary_repeat(child)
+
+        select_primary_repeat(tree)
+
+        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
+        below_lines: list[tuple[int, str]] = []
+        has_below_viewport = False
         emitted: set[tuple[int, int, int, int]] = set()
         emitted_links: set[str] = set()
 
@@ -830,6 +872,7 @@ class V2SessionService:
                 index += 1
 
         def emit(node: dict[str, Any], depth: int = 0) -> None:
+            nonlocal has_below_viewport
             state = node.get("state", "visible")
             if state == "hidden":
                 # A disclosure can be located in content that itself is below
@@ -841,51 +884,51 @@ class V2SessionService:
             rect = tuple(node.get("rect", [0, 0, 0, 0]))
             if sidebar_edge is not None and node is not tree and len(rect) >= 4 and rect[0] + rect[2] <= sidebar_edge:
                 return
-            if state in {"below_viewport", "collapsed"}:
+            if state == "below_viewport" and node is not primary_repeat_node:
+                has_below_viewport = True
                 if rect not in emitted and local_values(node):
                     emitted.add(rect)
-                    label = compact(local_values(node)[0])
-                    lines.append(f"{'  ' * depth}- {label} [BV]")
+                    tag = node.get("sourceTag") or node.get("tag") or ""
+                    if re.fullmatch(r"h[1-6]", tag) or tag in {"section", "article"} or heading_count(node):
+                        label = compact(item_title(node))
+                        if label:
+                            below_lines.append((depth, label))
+                for control_id, control in control_owners.get(id(node), []):
+                    below_lines.append((depth + 1, f"{compact(control['label'])} [{control_id}]"))
+                return
+            if state == "collapsed":
                 for control_id, control in control_owners.get(id(node), []):
                     emit_control(control_id, control, depth + 1)
                 return
-            pattern_repeat = fallback_repeats.get(id(node))
-            repeat = node.get("repeat") or pattern_repeat
             source_tag = node.get("sourceTag") or node.get("tag")
-            repeat_is_list = source_tag in {"ul", "ol"}
-            repeat_is_card_grid = bool({"image", "price"} & set(repeat.get("core", []))) if repeat else False
-            if repeat:
-                children = node.get("children", [])
-                member_indexes = repeat.get("indexes", list(range(len(children))))
-
-                def heading_count(current: dict[str, Any]) -> int:
-                    tag = current.get("sourceTag") or current.get("tag") or ""
-                    return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in current.get("children", []))
-
-                members = [children[index] for index in member_indexes if index < len(children)]
-                # Repetition must describe cards/items, not the major
-                # sections of a long article. A section with several headings
-                # or a very large fact set needs normal hierarchy traversal.
-                repeat_is_article_structure = any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members)
-                if repeat_is_article_structure:
-                    repeat = None
-            if repeat and not pattern_repeat and not (repeat_is_list or repeat_is_card_grid):
-                repeat = None
+            repeat = usable_repeat(node)
             if repeat:
                 core = ",".join(repeat.get("core", [])) or "text"
                 lines.append(f"{'  ' * depth}- Repeated items [block; items:{repeat['items']}; fields:{core}]")
                 children = node.get("children", [])
                 member_indexes = repeat.get("indexes", list(range(len(node.get("children", [])))))
-                for child_index in member_indexes[:max_items]:
+                primary = node is primary_repeat_node
+                limit = 100 if primary else max_items
+                detailed_visible = 0
+                emitted_items = 0
+                for child_index in member_indexes[:limit]:
                     if child_index >= len(children):
                         continue
-                    values = [compact(value) for value in local_values(children[child_index])]
+                    child = children[child_index]
+                    detailed = not primary or (child.get("state", "visible") == "visible" and detailed_visible < max_items)
+                    if detailed:
+                        values = [compact(value) for value in local_values(child)]
+                        detailed_visible += int(primary)
+                    else:
+                        title = item_title(child)
+                        values = [compact(title)] if title else []
                     if values:
-                        link = primary_link_id(children[child_index])
+                        link = primary_link_id(child)
                         suffix = link_suffix(link)
-                        media_values = image_tokens(children[child_index], values)[:3]
+                        media_values = image_tokens(child, values)[:3] if detailed else []
                         lines.append(f"{'  ' * (depth + 1)}- {' · '.join([*values, *media_values])}{suffix}")
-                remaining = repeat["items"] - min(repeat["items"], max_items)
+                        emitted_items += 1
+                remaining = repeat["items"] - min(repeat["items"], emitted_items)
                 if remaining:
                     lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
                 for control_id, control in control_owners.get(id(node), []):
@@ -953,6 +996,17 @@ class V2SessionService:
             emit_children(node, depth)
 
         emit(tree)
+        if has_below_viewport:
+            lines.extend(("", "## Below viewport [BV]", ""))
+            if below_lines:
+                minimum_depth = min(depth for depth, _ in below_lines)
+                seen_below: set[str] = set()
+                for depth, label in below_lines:
+                    key = comparable(label)
+                    if not key or key in seen_below:
+                        continue
+                    seen_below.add(key)
+                    lines.append(f"{'  ' * max(0, depth - minimum_depth)}- {label}")
         session.page.text = text_handles
         return "\n".join(lines).rstrip() + "\n"
 
