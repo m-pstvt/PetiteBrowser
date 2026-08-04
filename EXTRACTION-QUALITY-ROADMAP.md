@@ -14,6 +14,38 @@ The extraction objective is deliberately asymmetric:
 - A small amount of extra boilerplate is only a token cost.
 - Therefore, retain evidence internally and suppress it only in projections.
 
+## V2 product boundary
+
+V2 is a lean reading layer with basic navigation. It is not a textual copy of
+the accessibility tree and it does not expose every available interaction.
+V3 will add forms, filters, sorting, and richer control operation.
+
+The V2 design invariants are:
+
+1. Preserve what the user would read: complete wording, inline order, block
+   order, containment, and visual vicinity.
+2. Preserve relationships rather than decoration. Price must remain with its
+   product and a label with its value; font weight and visual highlighting do
+   not need separate tokens.
+3. A visible menu trigger is content, but a hover/click submenu is deferred.
+   Initially emit the visible label and a compact element handle. A separate
+   lookup or navigation call can reveal its destinations or activate it.
+4. Deduplicate navigation targets without deleting their visible anchor text.
+   The first useful occurrence registers the short link handle; later mentions
+   remain readable text and reuse the existing registry entry when queried.
+5. Deduplicate by action identity, not merely spelling. Preserve distinct URL
+   fragments, form actions, and same-page controls when they behave differently.
+6. Hidden, below-viewport, and secondary content remains addressable without
+   occupying the initial reading projection.
+7. Optimise for the broadly reusable 20 percent of structures that cover most
+   reading tasks: prose, headings, facts, lists, cards, tables, disclosures,
+   links, and visible navigation labels. Site-specific exceptions must be
+   justified by a more general structural signal.
+
+Global ordering is less important to an LLM than local ownership. The pipeline
+may compact or reorder independent page regions, but it must not separate or
+reorder content inside a semantic unit.
+
 ## Core pipeline
 
 Keep these stages separate so each can be tested independently:
