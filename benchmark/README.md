@@ -1,0 +1,44 @@
+# Token benchmark
+
+`compare.py` runs the same URL, task, NVIDIA model, and API key through two
+retrieval strategies:
+
+1. Petite Browser V2, with `llm.md` as its operating instructions.
+2. The complete rendered page converted to Markdown as a serve-everything
+   control.
+
+It sums the `usage` returned by NVIDIA for **every** model request. This matters
+because earlier tool results are sent again in later requests. Full results,
+answers, per-arm API-call counts, and tool-output sizes are appended to
+`benchmark/results.jsonl`. Each arm also has a `usage_by_call` list containing
+the provider-reported tokens for every individual request. The key is never
+written.
+
+## Run
+
+Start Petite Browser in one terminal:
+
+```bash
+.venv/bin/uvicorn petite_browser.main:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, set your NVIDIA key and choose a tool-calling model:
+
+```bash
+export NVIDIA_API_KEY='your-key'
+.venv/bin/python benchmark/compare.py \
+  'https://www.dunelm.com/search?q=coffee+table' \
+  'Find the dimensions and price for the Fulton coffee table' \
+  --model 'your-nvidia-model-id'
+```
+
+Only one key is needed. Using the same model and key makes the comparison more
+controlled; the script separates the two arms in its own log.
+
+## Interpreting results
+
+Token use is only useful when both answers are correct. Check both saved
+answers, repeat each case several times, and use a varied set of article,
+listing, and product-detail pages. The control is full rendered Markdown—not a
+provider-hosted web-search tool—because NIM tool calling requires the client to
+execute external tools. This also makes the benchmark reproducible.
