@@ -55,24 +55,28 @@ listing, and product-detail pages. The control is full rendered Markdown—not a
 provider-hosted web-search tool—because NIM tool calling requires the client to
 execute external tools. This also makes the benchmark reproducible.
 
-## Compare with hosted web search
+## Compare with exact-URL fetch
 
-OpenRouter's current `openrouter:web_search` server tool can provide a genuine
-hosted-search comparison. Use the same OpenRouter model for both arms so model
-quality and tokenization stay controlled:
+For a live-page comparison, use OpenRouter's `openrouter:web_fetch` server tool.
+It fetches the supplied URL instead of relying on search-index snippets. Use the
+same OpenRouter model for both arms so model quality and tokenization stay
+controlled:
 
 ```bash
 export OPENROUTER_API_KEY='your-key'
 .venv/bin/python benchmark/compare_web_search.py \
   'https://www.dunelm.com/search?q=coffee+table' \
   'Find the dimensions and price for the Fulton coffee table' \
-  --model 'mistralai/mistral-medium-3-5'
+  --model 'mistralai/mistral-medium-3-5' \
+  --control fetch \
+  --engine openrouter
 ```
 
-The search is restricted to the input URL's domain. The script records token
-usage, cost, citations, and `web_search_requests`, and appends results to
-`benchmark/openrouter-results.jsonl`. A run is marked invalid when OpenRouter
-reports zero searches. `--engine auto` uses native provider search when the
-model supports it and otherwise falls back to Exa; use `--engine native` to
-prefer a model's built-in search. OpenRouter and NVIDIA use different slugs for
-Mistral Medium 3.5: OpenRouter's is `mistralai/mistral-medium-3-5`.
+The control is restricted to the input URL's domain and tool use is forced with
+`tool_choice=required`. The script records tokens, cost, annotations, tool-use
+metadata, and answers in `benchmark/openrouter-results.jsonl`.
+
+Use `--control search --engine auto` only for a separate discoverability test.
+Search may return cached/indexed excerpts, so it is not a fair live-page
+comparison. OpenRouter and NVIDIA use different slugs for Mistral Medium 3.5:
+OpenRouter's is `mistralai/mistral-medium-3-5`.
