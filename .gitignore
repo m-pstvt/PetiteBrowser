@@ -125,6 +125,7 @@ celerybeat.pid
 .venv
 tmp/
 benchmark/results.jsonl
+benchmark/openrouter-results.jsonl
 env/
 venv/
 ENV/

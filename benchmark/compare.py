@@ -36,13 +36,15 @@ class Usage:
 
     def add(self, usage: dict[str, Any] | None) -> None:
         usage = usage or {}
-        self.prompt_tokens += int(usage.get("prompt_tokens", 0) or 0)
-        self.completion_tokens += int(usage.get("completion_tokens", 0) or 0)
+        prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
+        completion_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
+        self.prompt_tokens += int(prompt_tokens)
+        self.completion_tokens += int(completion_tokens)
         reported_total = usage.get("total_tokens")
         self.total_tokens += int(
             reported_total
             if reported_total is not None
-            else (usage.get("prompt_tokens", 0) or 0) + (usage.get("completion_tokens", 0) or 0)
+            else prompt_tokens + completion_tokens
         )
         self.api_calls += 1
 

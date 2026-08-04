@@ -54,3 +54,25 @@ answers, repeat each case several times, and use a varied set of article,
 listing, and product-detail pages. The control is full rendered Markdown—not a
 provider-hosted web-search tool—because NIM tool calling requires the client to
 execute external tools. This also makes the benchmark reproducible.
+
+## Compare with hosted web search
+
+OpenRouter's current `openrouter:web_search` server tool can provide a genuine
+hosted-search comparison. Use the same OpenRouter model for both arms so model
+quality and tokenization stay controlled:
+
+```bash
+export OPENROUTER_API_KEY='your-key'
+.venv/bin/python benchmark/compare_web_search.py \
+  'https://www.dunelm.com/search?q=coffee+table' \
+  'Find the dimensions and price for the Fulton coffee table' \
+  --model 'mistralai/mistral-medium-3-5'
+```
+
+The search is restricted to the input URL's domain. The script records token
+usage, cost, citations, and `web_search_requests`, and appends results to
+`benchmark/openrouter-results.jsonl`. A run is marked invalid when OpenRouter
+reports zero searches. `--engine auto` uses native provider search when the
+model supports it and otherwise falls back to Exa; use `--engine native` to
+prefer a model's built-in search. OpenRouter and NVIDIA use different slugs for
+Mistral Medium 3.5: OpenRouter's is `mistralai/mistral-medium-3-5`.
