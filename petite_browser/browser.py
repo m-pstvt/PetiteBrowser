@@ -493,6 +493,45 @@ class BrowserSession:
             raise RuntimeError("browser session is not open")
         return await self.page.content()
 
+    async def readable_content_html(self) -> str:
+        """Return visible primary DOM roots for same-snapshot differential tests."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, nav, footer, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+            const hidden = element => {
+                const style = getComputedStyle(element);
+                const box = element.getBoundingClientRect();
+                return style.display === 'none' || style.visibility === 'hidden'
+                    || style.opacity === '0' || element.hasAttribute('inert')
+                    || !!element.closest('[aria-hidden="true"]')
+                    || ((!box.width || !box.height) && !element.matches('br, hr'));
+            };
+            const cloneReadable = element => {
+                if (element.matches(ignored) || hidden(element)) return null;
+                const clone = element.cloneNode(false);
+                for (const child of element.childNodes) {
+                    if (child.nodeType === Node.TEXT_NODE) clone.appendChild(child.cloneNode());
+                    else if (child.nodeType === Node.ELEMENT_NODE) {
+                        const childClone = cloneReadable(child);
+                        if (childClone) clone.appendChild(childClone);
+                    }
+                }
+                return clone;
+            };
+            const mains = [...document.querySelectorAll('main, [role="main"]')]
+                .filter(node => !node.parentElement?.closest('main, [role="main"]'));
+            const articles = [...document.querySelectorAll('article')]
+                .filter(node => !node.parentElement?.closest('main, [role="main"], article'));
+            const roots = mains.length ? mains : (articles.length ? articles : [document.body]);
+            const wrapper = document.createElement('main');
+            for (const root of roots) {
+                const clone = cloneReadable(root);
+                if (clone) wrapper.appendChild(clone);
+            }
+            return wrapper.outerHTML;
+        }""")
+
     async def title(self) -> str:
         """Return the current document title."""
         if self.page is None:

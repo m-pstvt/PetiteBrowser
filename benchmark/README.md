@@ -1,5 +1,37 @@
 # Token benchmark
 
+## Extraction fidelity
+
+`extraction_quality.py` renders a URL once, sends the same readable primary DOM
+to Crawl4AI and Petite's geometry extractor, and matches their semantic atoms
+using normalized Levenshtein similarity. It exits successfully when at least
+90 percent of Crawl4AI reference atoms have a Petite match scoring at least 90
+percent:
+
+```bash
+.venv/bin/python benchmark/extraction_quality.py \
+  'https://en.wikipedia.org/wiki/The_Inspector%27s_Teeth' \
+  --output benchmark/extraction-quality-results.jsonl
+```
+
+The console output lists unmatched and partial atoms. Use `--threshold` to run
+diagnostics at another threshold and `--max-misses` to control printed detail.
+The reference is Crawl4AI raw Markdown, not its destructively filtered
+`fit_markdown`.
+
+For a deterministic run that makes no DNS or HTTP request, use the reduced,
+attributed Wikipedia fixture:
+
+```bash
+.venv/bin/python benchmark/extraction_quality.py \
+  --fixture tests/fixtures/pages/inspectors_teeth.html
+```
+
+The fixture deliberately retains representative article paragraphs, inline
+links, an infobox, a caption, references, boilerplate, and hidden content. Its
+expected content classes and provenance live beside the HTML in
+`inspectors_teeth.expected.json` and `inspectors_teeth.metadata.json`.
+
 `compare.py` runs the same URL, task, NVIDIA model, and API key through two
 retrieval strategies:
 

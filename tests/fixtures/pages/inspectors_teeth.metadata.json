@@ -1,0 +1,10 @@
+{
+  "name": "The Inspector's Teeth reduced Wikipedia fixture",
+  "source_url": "https://en.wikipedia.org/wiki/The_Inspector%27s_Teeth",
+  "captured_on": "2026-08-04",
+  "fixture_kind": "reduced structural snapshot",
+  "license": "Creative Commons Attribution-ShareAlike",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "purpose": "Deterministic extraction tests without network or DNS",
+  "notes": "Scripts, external styles, images, tracking parameters, and unrelated article sections were removed. The fixture retains representative article paragraphs, inline links, an infobox, a caption, references, boilerplate, and hidden content."
+}
