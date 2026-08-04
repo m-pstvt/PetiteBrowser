@@ -25,6 +25,19 @@ class V2ConfirmationRequiredError(RuntimeError):
     pass
 
 
+def _useful_image_alt(value: str) -> bool:
+    value = " ".join((value or "").split())
+    if not value or re.fullmatch(r"(?:loading|loading[.…]+|please wait)", value, re.I):
+        return False
+    if re.fullmatch(
+        r"(?:image|photo|picture|thumbnail|icon|logo|spacer|banner|placeholder|zoom)(?:\s+image)?",
+        value,
+        re.I,
+    ):
+        return False
+    return not bool(re.fullmatch(r"[^\s]+\.(?:avif|gif|jpe?g|png|svg|webp)", value, re.I))
+
+
 @dataclass
 class V2Page:
     id: str
@@ -127,6 +140,49 @@ class V2SessionService:
 
         index_geometry_links(geometry)
 
+        media: dict[str, dict[str, Any]] = {}
+        media_ids_by_key: dict[str, str] = {}
+
+        def register_media(raw_media: dict[str, Any]) -> str:
+            source = raw_media.get("source") or ""
+            if source.casefold().startswith(("data:", "blob:")):
+                source = ""
+            alt = " ".join((raw_media.get("alt") or "").split())
+            key = source or f"{raw_media.get('type', 'media')}:{alt}:{raw_media.get('width', 0)}x{raw_media.get('height', 0)}"
+            media_id = media_ids_by_key.get(key)
+            if media_id is None:
+                if len(media) >= 200:
+                    return ""
+                media_id = f"m{session.next_media}"
+                session.next_media += 1
+                media_ids_by_key[key] = media_id
+                media[media_id] = {
+                    key: value for key, value in {**raw_media, "source": source, "alt": alt}.items()
+                    if key != "id"
+                }
+            return media_id
+
+        def index_geometry_media(node: dict[str, Any]) -> None:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            alt = node.get("label") or ""
+            if tag == "img" and _useful_image_alt(alt):
+                rect = (list(node.get("rect") or []) + [0, 0, 0, 0])[:4]
+                node["media_id"] = register_media({
+                    "type": "img",
+                    "alt": alt,
+                    "source": node.get("mediaSource") or "",
+                    "width": rect[2],
+                    "height": rect[3],
+                })
+            for child in node.get("children", []):
+                index_geometry_media(child)
+
+        index_geometry_media(geometry)
+        for raw_media in await browser.visible_media():
+            if raw_media.get("type") == "img" and not _useful_image_alt(raw_media.get("alt") or ""):
+                continue
+            register_media(raw_media)
+
         blocks: list[RepeatingBlock] = []
         control_groups: list[ControlGroup] = []
         page_map = PageMap()
@@ -200,11 +256,6 @@ class V2SessionService:
         if any("price" in block.fields and block.visible_items for block in page_map.blocks.values()) and sections:
             summary = sections[0].get("summary", "").split("Product List", maxsplit=1)[0].strip()
             sections = [{**sections[0], "summary": summary}] if summary else []
-        media: dict[str, dict[str, Any]] = {}
-        for raw_media in await browser.visible_media():
-            media_id = f"m{session.next_media}"
-            session.next_media += 1
-            media[media_id] = {key: value for key, value in raw_media.items() if key != "id"}
         return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map, geometry)
 
     def _markdown(self, session: V2Session) -> str:
@@ -454,9 +505,45 @@ class V2SessionService:
         def placeholder_text(value: str) -> bool:
             return bool(re.fullmatch(r"(?:loading|loading[.…]+|please wait)", " ".join(value.split()), re.IGNORECASE))
 
+        def comparable(value: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+        def image_tokens(node: dict[str, Any], nearby: list[str] | None = None, *, include_links: bool = False) -> list[str]:
+            tokens: list[str] = []
+            seen_alt: set[str] = set()
+            nearby_values = [comparable(value) for value in nearby or [] if value]
+
+            def visit(current: dict[str, Any]) -> None:
+                tag = current.get("sourceTag") or current.get("tag") or ""
+                if tag == "img":
+                    alt = " ".join((current.get("label") or "").split())
+                    normalized = comparable(alt)
+                    duplicate = bool(normalized and any(
+                        normalized == value or (len(normalized) >= 12 and (normalized in value or value in normalized))
+                        for value in nearby_values if value
+                    ))
+                    if _useful_image_alt(alt) and normalized not in seen_alt:
+                        seen_alt.add(normalized)
+                        media_handle = f" [{current['media_id']}]" if current.get("media_id") else ""
+                        link = link_suffix(current.get("link_id")) if include_links else ""
+                        if duplicate:
+                            if media_handle:
+                                tokens.append(f"Image{media_handle}{link}")
+                        else:
+                            preview = alt if len(alt.split()) <= 8 else f"{first_words(alt)}…"
+                            tokens.append(f"Image: {preview}{media_handle}{link}")
+                    return
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return tokens
+
         def local_values(node: dict[str, Any]) -> list[str]:
             values: list[str] = []
             def visit(current: dict[str, Any]) -> None:
+                if (current.get("sourceTag") or current.get("tag")) == "img":
+                    return
                 value = current.get("contentText") or current.get("label") or current.get("text") or ""
                 value = " ".join(value.split())
                 if (value and not placeholder_text(value)
@@ -709,7 +796,8 @@ class V2SessionService:
                     if values:
                         link = primary_link_id(children[child_index])
                         suffix = link_suffix(link)
-                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join(values)}{suffix}")
+                        media_values = image_tokens(children[child_index], values)[:3]
+                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join([*values, *media_values])}{suffix}")
                 remaining = repeat["items"] - min(repeat["items"], max_items)
                 if remaining:
                     lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
@@ -720,6 +808,10 @@ class V2SessionService:
             if citation_fragment(value):
                 value = ""
             tag = source_tag
+            if tag == "img":
+                for image_value in image_tokens(node, include_links=True):
+                    lines.append(f"{'  ' * depth}- {image_value}")
+                return
             if tag == "table":
                 rows = table_rows(node)
                 if rows:
@@ -736,6 +828,9 @@ class V2SessionService:
                             lines.append(f"{'  ' * (depth + 1)}- {row[0]}")
                     if len(rows) > 12:
                         lines.append(f"{'  ' * (depth + 1)}- {len(rows) - 12} more rows [deferred]")
+                    table_values = [value for row in rows for value in row]
+                    for image_value in image_tokens(node, table_values, include_links=True)[:6]:
+                        lines.append(f"{'  ' * (depth + 1)}- {image_value}")
                 return
             structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
             heading_child = next((child for child in node.get("children", []) if (child.get("sourceTag") or child.get("tag", "")).startswith("h") and local_values(child)), None)

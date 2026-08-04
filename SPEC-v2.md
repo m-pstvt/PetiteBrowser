@@ -91,7 +91,7 @@ relationships and local proximity; their serialized order is not meaningful.
 | `item` | One list/card/result/product | its own fields and actions together |
 | `text` | Short prose | inline text or a text handle |
 | `control` | Link, button, input, disclosure | short ID and label |
-| `media` | Image, video, document, or other asset | short media tag only |
+| `media` | Image, video, document, or other asset | useful local alt preview plus a short media tag |
 
 ### 4.1 Proximity rules
 
@@ -179,11 +179,18 @@ page text.
 
 ### 5.3 Media
 
-The page response contains only short media tags, such as `m1` and `m2`, and a
-small `media` footer (`count` and available tag IDs). Alt text, source URL,
-dimensions, and media type are retrieved only when requested. A media tag can
-be attached to its nearest item or section but never injects verbose metadata
-into the default response.
+An image with useful author-supplied alt text appears at its inferred visual
+position as `Image: alt preview [m1]`. If the image is an action, its local
+`[lN]` follows the media handle. Long alt text is shortened in the initial
+response; resolving `mN` returns its full alt text, source URL, dimensions, and
+media type.
+
+Empty, generic (`image`, `photo`, `logo`, `loading`), or filename-only alt text
+is omitted. Do not infer a description from surrounding prose or image pixels
+in V2. If useful alt text merely repeats its card title or nearby caption, keep
+only `Image [mN]` locally rather than repeating the words. Unlabelled assets may
+be exposed by a future optional asset-list endpoint, but do not burden the
+default reading response.
 
 ## 6. API
 

@@ -468,6 +468,8 @@ class BrowserSession:
                 const box = element.getBoundingClientRect();
                 const nearestLink = enclosingLink;
                 const href = nearestLink && !/^#cite/i.test(nearestLink.getAttribute('href') || '') ? nearestLink.href : '';
+                const rawMediaSource = tag === 'img' ? (element.currentSrc || element.src || '') : '';
+                const mediaSource = /^(?:data|blob):/i.test(rawMediaSource) ? '' : rawMediaSource;
                 return {
                     tag: semantic ? tag : 'group',
                     sourceTag: tag,
@@ -481,6 +483,7 @@ class BrowserSession:
                     // well as on the <a> itself. Some result cards collapse
                     // the anchor wrapper during geometry simplification.
                     href,
+                    mediaSource,
                     state,
                     rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
                     children,
