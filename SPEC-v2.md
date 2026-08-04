@@ -80,7 +80,9 @@ visibility, or be required for normal operation.
 ## 4. Page model
 
 The page model is a compact tree of semantic atoms. Atoms preserve parent-child
-relationships and local proximity; their serialized order is not meaningful.
+relationships and local proximity. Within each parent, serialize siblings in
+approximate rendered reading order (top to bottom, then left to right), rather
+than blindly trusting DOM order. Exact pixel ordering is not an API contract.
 
 | Atom | Meaning | Default representation |
 | --- | --- | --- |
@@ -147,8 +149,10 @@ part of the initial payload.
 
 ### 5.1 Long text
 
-For prose above the configured threshold, return the first five words and a
-text expansion handle with the full word count.
+Keep prose below 20 words inline. For prose of 20 words or more, return the
+first five words and a text expansion handle with the full word count. This
+avoids spending a tool call to recover a passage that was already cheap to
+serve.
 
 ```md
 Our flexible cancellation policy applies… [t1;w:84]
@@ -180,17 +184,18 @@ page text.
 ### 5.3 Media
 
 An image with useful author-supplied alt text appears at its inferred visual
-position as `Image: alt preview [m1]`. If the image is an action, its local
-`[lN]` follows the media handle. Long alt text is shortened in the initial
-response; resolving `mN` returns its full alt text, source URL, dimensions, and
-media type.
+position as `alt preview [m1]`; the media handle already identifies its type,
+so no `Image:` prefix is emitted. If the image is an action, its local `[lN]`
+follows the media handle. Long alt text is shortened in the initial response;
+resolving `mN` returns its full alt text, source URL, dimensions, and media type.
 
 Empty, generic (`image`, `photo`, `logo`, `loading`), or filename-only alt text
 is omitted. Do not infer a description from surrounding prose or image pixels
 in V2. If useful alt text merely repeats its card title or nearby caption, keep
-only `Image [mN]` locally rather than repeating the words. Unlabelled assets may
-be exposed by a future optional asset-list endpoint, but do not burden the
-default reading response.
+omit the image locally. If image alt text adds information but its destination
+link was already emitted with nearby text, retain the alt and `[mN]` but do not
+repeat `[lN]`. Unlabelled assets may be exposed by a future optional asset-list
+endpoint, but do not burden the default reading response.
 
 ## 6. API
 

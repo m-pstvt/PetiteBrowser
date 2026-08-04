@@ -27,8 +27,8 @@ with a compact legend and may contain these scoped opaque handles:
 - `[BV]` — content below the initial viewport.
 
 Never invent a handle. Handles apply only to the current session and page.
-Useful images appear in place as `Image: alt text [mN]`; a linked image also
-has `[lN]`. Resolve `mN` for its full alt text, dimensions, and source URL.
+Useful images appear in place as `alt text [mN]`; a linked image may also have
+`[lN]`. Resolve `mN` for its full alt text, dimensions, and source URL.
 
 ## Efficient workflow
 

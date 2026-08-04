@@ -170,7 +170,7 @@ def test_v2_projection_places_linked_image_alt_and_media_handle_locally():
     service = V2SessionService(browser_factory=ImageBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, output = run(service.create(url="https://example.test"))
 
-    assert "- Image: Sunset over Birmingham canals [m1] [l1]" in output
+    assert "- Sunset over Birmingham canals [m1] [l1]" in output
     resolved = run(service.resolve(session.id, session.page.id, ["m1", "l1"]))
     assert "[m1] alt: Sunset over Birmingham canals · 640×360 · https://images.example.test/birmingham.jpg" in resolved
     assert "[l1] https://example.test/gallery" in resolved
@@ -185,11 +185,34 @@ def test_v2_projection_suppresses_generic_image_alt_text():
         "children": [{"tag": "img", "sourceTag": "img", "label": "image", "media_id": "m1", "state": "visible", "rect": [0, 0, 100, 100], "children": []}],
     }
 
-    assert "Image:" not in service._markdown(session)
+    assert "[m1]" not in service._markdown(session)
     run(service.close_all())
 
 
-def test_v2_repeating_card_omits_title_duplicate_alt_but_keeps_distinct_view():
+def test_v2_projection_deduplicates_shared_text_and_image_link():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.links = {"l9": "https://example.test/oak-table"}
+    session.page.link_labels = {"l9": "Oak coffee table"}
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600],
+        "children": [
+            {"tag": "a", "sourceTag": "a", "label": "", "text": "Oak coffee table", "link_id": "l9", "state": "visible", "rect": [0, 0, 300, 30], "children": []},
+            {"tag": "img", "sourceTag": "img", "label": "Oak coffee table", "media_id": "m9", "link_id": "l9", "state": "visible", "rect": [0, 40, 300, 200], "children": []},
+            {"tag": "img", "sourceTag": "img", "label": "Rear view with storage shelf", "media_id": "m10", "link_id": "l9", "state": "visible", "rect": [320, 40, 300, 200], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert "Oak coffee table [l9]" in output
+    assert "[m9]" not in output
+    assert "Rear view with storage shelf [m10]" in output
+    assert output.count("[l9]") == 1
+    run(service.close_all())
+
+
+def test_v2_repeating_card_omits_duplicate_image_but_keeps_distinct_view():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))
     card = lambda y: {
@@ -208,9 +231,8 @@ def test_v2_repeating_card_omits_title_duplicate_alt_but_keeps_distinct_view():
 
     output = service._markdown(session)
 
-    assert "Image: Oak coffee table" not in output
-    assert output.count("Image [m") == 3
-    assert output.count("Image: Rear view with storage shelf") == 3
+    assert "Oak coffee table [m" not in output
+    assert output.count("Rear view with storage shelf [m") == 3
     run(service.close_all())
 
 
@@ -235,8 +257,7 @@ def test_v2_fact_table_retains_media_handle_when_caption_repeats_alt():
     output = service._markdown(session)
 
     assert "Birmingham canal at sunset" in output
-    assert "Image [m9] [l9]" in output
-    assert "Image: Birmingham canal at sunset" not in output
+    assert "[m9]" not in output
     run(service.close_all())
 
 
@@ -364,6 +385,39 @@ def test_v2_projection_merges_adjacent_paragraphs_before_shortening():
 
     assert "one two three four five… [t1;w:20]" in output
     assert "\n- eleven twelve" not in output
+    run(service.close_all())
+
+
+def test_v2_projection_keeps_text_below_twenty_words_inline():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 300],
+        "children": [{"tag": "p", "sourceTag": "p", "label": "", "text": text, "state": "visible", "rect": [0, 0, 500, 40], "children": []}],
+    }
+
+    output = service._markdown(session)
+
+    assert text in output
+    assert "[t" not in output
+    run(service.close_all())
+
+
+def test_v2_projection_orders_sections_by_rendered_position():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600],
+        "children": [
+            {"tag": "section", "sourceTag": "section", "label": "", "text": "Second section", "state": "visible", "rect": [0, 300, 700, 200], "children": []},
+            {"tag": "section", "sourceTag": "section", "label": "", "text": "First section", "state": "visible", "rect": [0, 50, 700, 200], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert output.index("First section") < output.index("Second section")
     run(service.close_all())
 
 

@@ -15,6 +15,7 @@ from .patterns import find_repeated_patterns
 from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page, word_excerpt
 
 V2_SESSION_TTL = timedelta(minutes=5)
+COMPACT_TEXT_MIN_WORDS = 20
 
 
 class V2SessionExpiredError(KeyError):
@@ -492,7 +493,7 @@ class V2SessionService:
 
         def compact(value: str) -> str:
             value = " ".join((value or "").split())
-            if len(value.split()) <= 12:
+            if len(value.split()) < COMPACT_TEXT_MIN_WORDS:
                 return value
             text_id = by_text.get(value)
             if text_id is None:
@@ -518,6 +519,11 @@ class V2SessionService:
                 if tag == "img":
                     alt = " ".join((current.get("label") or "").split())
                     normalized = comparable(alt)
+                    link_id = current.get("link_id")
+                    if link_id and link_id in emitted_links:
+                        linked_label = comparable(session.page.link_labels.get(link_id, ""))
+                        if linked_label:
+                            nearby_values.append(linked_label)
                     duplicate = bool(normalized and any(
                         normalized == value or (len(normalized) >= 12 and (normalized in value or value in normalized))
                         for value in nearby_values if value
@@ -525,13 +531,10 @@ class V2SessionService:
                     if _useful_image_alt(alt) and normalized not in seen_alt:
                         seen_alt.add(normalized)
                         media_handle = f" [{current['media_id']}]" if current.get("media_id") else ""
-                        link = link_suffix(current.get("link_id")) if include_links else ""
-                        if duplicate:
-                            if media_handle:
-                                tokens.append(f"Image{media_handle}{link}")
-                        else:
+                        link = link_suffix(link_id) if include_links else ""
+                        if not duplicate:
                             preview = alt if len(alt.split()) <= 8 else f"{first_words(alt)}…"
-                            tokens.append(f"Image: {preview}{media_handle}{link}")
+                            tokens.append(f"{preview}{media_handle}{link}")
                     return
                 for child in current.get("children", []):
                     visit(child)
