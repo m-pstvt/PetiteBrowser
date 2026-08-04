@@ -59,7 +59,9 @@ expandable or unavailable handle with a reason.
 
 Only the initial viewport is returned by default. Content below it is retained
 in the page model as deferred content, not discarded. This avoids arbitrary
-scrolling and keeps initial responses bounded.
+scrolling and keeps initial responses bounded. `[BV]` is an outline marker,
+not content: it says that the labelled branch exists below the viewport and is
+searchable without including its body in the initial response.
 
 ### 3.1 Transient overlays
 
@@ -212,6 +214,7 @@ submitted.
 | `GET /v2/pages/{page_id}` | Re-read the current page in compact form. |
 | `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
+| `GET /v2/pages/{page_id}/search` | Search the complete stored page model, including offscreen text and metadata. |
 | `POST /v2/pages/{page_id}/resolve` | Resolve 1–20 text, link, media, or control handles in one Markdown response. |
 | `GET /v2/pages/{page_id}/media/{media_id}` | Fetch one media asset's metadata. |
 | `POST /v2/pages/{page_id}/links/{link_id}/follow` | Follow a registered visible link. |

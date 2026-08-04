@@ -24,7 +24,7 @@ with a compact legend and may contain these scoped opaque handles:
 - `[tN;w:N]` — deferred text with total word count.
 - `[bN]` — expandable disclosure, such as product details.
 - `[mN]` — media asset.
-- `[BV]` — content below the initial viewport.
+- `[BV]` — a section exists below the initial viewport; its body was not sent.
 
 Never invent a handle. Handles apply only to the current session and page.
 Useful images appear in place as `alt text [mN]`; a linked image may also have
@@ -52,14 +52,16 @@ Useful images appear in place as `alt text [mN]`; a linked image may also have
    GET /v2/pages/{page_id}/text/t6?start_word=0&word_count=100
    ```
 
-5. Search deferred text handles for a phrase:
+5. Search the stored page model for a phrase. This covers visible and
+   below-viewport text, useful image alt text and source metadata, link labels
+   and targets, disclosure labels, and form labels/options:
 
    ```text
    GET /v2/pages/{page_id}/search?query=dimensions
    ```
 
-   A single match returns the relevant passage; several matches return `[tN]`
-   choices.
+   A single match returns the relevant passage or asset; several matches return
+   compact choices with their available handles.
 
 6. Resolve multiple handles in one request when you need full URLs, text, or
    media metadata together:

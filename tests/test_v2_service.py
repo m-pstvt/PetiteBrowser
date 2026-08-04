@@ -349,9 +349,34 @@ def test_v2_text_search_returns_one_result_or_handle_choices():
 
     assert "Dimensions: 50 x 4.7 x 15cm" in one
     assert "[t6;w:0-8/9]" in one
-    assert "[matches:2]" in many
+    assert "[matches:3]" in many
     assert "[t6]" in many
     assert "[t7]" in many
+    assert "Dimensions [b1]" in many
+    run(service.close_all())
+
+
+def test_v2_search_covers_offscreen_text_image_alt_and_link_metadata():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 3000],
+        "children": [
+            {"tag": "p", "sourceTag": "p", "label": "", "text": "Assembly instructions are beneath the product specifications.", "state": "below_viewport", "rect": [0, 2200, 500, 40], "children": []},
+            {"tag": "img", "sourceTag": "img", "label": "Exploded assembly diagram", "media_id": "m8", "state": "below_viewport", "rect": [0, 2300, 500, 400], "children": []},
+        ],
+    }
+    session.page.media = {"m8": {"type": "img", "alt": "Exploded assembly diagram", "source": "https://images.example.test/diagram.png", "width": 500, "height": 400}}
+    session.page.links = {"l8": "https://example.test/warranty-information"}
+    session.page.link_labels = {"l8": "Warranty information"}
+
+    text_result = run(service.text_search(session.id, session.page.id, "beneath the product"))
+    alt_result = run(service.text_search(session.id, session.page.id, "exploded assembly"))
+    url_result = run(service.text_search(session.id, session.page.id, "warranty-information"))
+
+    assert "Assembly instructions are beneath the product specifications." in text_result
+    assert "Exploded assembly diagram" in alt_result and "[m8]" in alt_result
+    assert "Warranty information" in url_result and "[l8]" in url_result
     run(service.close_all())
 
 
@@ -448,6 +473,29 @@ def test_v2_projection_preserves_inline_link_text_order_in_text_handle():
 
     assert "Khan began his acting career… [t1;w:28]" in output
     assert session.page.text["t1"] == full_text
+    run(service.close_all())
+
+
+def test_v2_projection_merges_heading_and_identical_descendant_link():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    headline = "Misread as passive, the Gulf is quietly ending fifty years of dependence"
+    session.page.links = {"l35": "https://example.test/opinion/gulf"}
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600],
+        "children": [{
+            "tag": "section", "sourceTag": "section", "label": "", "text": "OPINION", "state": "visible", "rect": [0, 0, 700, 300],
+            "children": [{
+                "tag": "h3", "sourceTag": "h3", "label": "", "text": headline, "state": "visible", "rect": [0, 40, 600, 50],
+                "children": [{"tag": "a", "sourceTag": "a", "label": "", "text": headline, "link_id": "l35", "state": "visible", "rect": [0, 40, 600, 50], "children": []}],
+            }],
+        }],
+    }
+
+    output = service._markdown(session)
+
+    assert output.count(headline) == 1
+    assert f"{headline} [l35]" in output
     run(service.close_all())
 
 

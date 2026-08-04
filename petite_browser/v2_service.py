@@ -369,30 +369,93 @@ class V2SessionService:
         return "\n".join(lines) + "\n"
 
     async def text_search(self, session_id: str, page_id: str, query: str) -> str:
-        """Find compact-text handles containing a phrase in the current page."""
+        """Search the complete stored page model, including offscreen text and metadata."""
         session = await self.get(session_id, page_id)
         query = " ".join(query.split())
         if not query or len(query) > 120:
             raise ValueError("query must contain 1-120 characters")
         needle = query.casefold()
-        matches = [(text_id, value) for text_id, value in session.page.text.items() if needle in value.casefold()]
+
+        entries: dict[str, dict[str, str]] = {}
+
+        def add(value: str, *, handle: str = "", searchable: str = "") -> None:
+            value = " ".join((value or "").split())
+            if not value:
+                return
+            key = value.casefold()
+            haystack = " ".join((value, searchable)).casefold()
+            current = entries.get(key)
+            priority = int(bool(handle)) + int(handle.startswith("t"))
+            current_priority = int(bool(current and current["handle"])) + int(bool(current and current["handle"].startswith("t")))
+            if current is None or priority > current_priority:
+                entries[key] = {"value": value, "handle": handle, "haystack": haystack}
+            else:
+                current["haystack"] = " ".join((current["haystack"], haystack))
+
+        for text_id, value in session.page.text.items():
+            add(value, handle=text_id)
+
+        text_ids_by_value = {value.casefold(): text_id for text_id, value in session.page.text.items()}
+
+        def visit(node: dict[str, Any]) -> None:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            value = node.get("contentText") or node.get("label") or node.get("text") or ""
+            value = " ".join(value.split())
+            handle = (node.get("media_id") if tag == "img" else node.get("link_id")) or ""
+            if not handle:
+                handle = text_ids_by_value.get(value.casefold(), "")
+            add(value, handle=handle)
+            for child in node.get("children", []):
+                visit(child)
+
+        visit(session.page.geometry)
+        add(session.page.title)
+        for link_id, url in session.page.links.items():
+            add(session.page.link_labels.get(link_id) or unquote(urlparse(url).path), handle=link_id, searchable=url)
+        for media_id, media in session.page.media.items():
+            add(media.get("alt") or "", handle=media_id, searchable=media.get("source") or "")
+        for control_id, control in session.page.controls.items():
+            add(control.get("label") or "", handle=control_id)
+        for form_id, form in session.page.forms.items():
+            add(form.get("label") or "", handle=form_id)
+            for field in form.get("fields", []):
+                add(field.get("label") or "", handle=form_id)
+                for option in field.get("options", []):
+                    add(option.get("label") or "", handle=form_id)
+
+        matches = [entry for entry in entries.values() if needle in entry["haystack"]]
         if not matches:
-            return f"## Search: {query}\n\nNo matching text handles.\n"
+            return f"## Search: {query}\n\nNo matching page content.\n"
 
         def match_start(value: str) -> int:
             position = value.casefold().find(needle)
             return len(value[:max(0, position)].split())
 
+        def ensure_text_handle(entry: dict[str, str]) -> str:
+            if entry["handle"] or len(entry["value"].split()) < COMPACT_TEXT_MIN_WORDS:
+                return entry["handle"]
+            text_id = f"t{session.next_text}"
+            session.next_text += 1
+            session.page.text[text_id] = entry["value"]
+            entry["handle"] = text_id
+            return text_id
+
         if len(matches) == 1:
-            text_id, value = matches[0]
+            entry = matches[0]
+            value = entry["value"]
+            handle = ensure_text_handle(entry)
             excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 12), 100)
-            return f"## Search: {query}\n\n{excerpt}\n\n[{text_id};w:{start}-{max(start, end - 1)}/{total}]\n"
+            footer = f"\n\n[{handle};w:{start}-{max(start, end - 1)}/{total}]" if handle.startswith("t") else (f"\n\n[{handle}]" if handle else "")
+            return f"## Search: {query}\n\n{excerpt}{footer}\n"
 
         lines = [f"## Search: {query} [matches:{len(matches)}]", ""]
-        for text_id, value in matches[:20]:
+        for entry in matches[:20]:
+            value = entry["value"]
+            handle = ensure_text_handle(entry)
             excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 5), 20)
             suffix = "…" if end < total else ""
-            lines.append(f"- {excerpt}{suffix} [{text_id}]")
+            handle_suffix = f" [{handle}]" if handle else ""
+            lines.append(f"- {excerpt}{suffix}{handle_suffix}")
         if len(matches) > 20:
             lines.append(f"- {len(matches) - 20} more matches")
         return "\n".join(lines) + "\n"
@@ -565,6 +628,27 @@ class V2SessionService:
 
         def paragraph_value(node: dict[str, Any]) -> str:
             return " ".join((node.get("contentText") or " ".join(local_values(node))).split())
+
+        def matching_descendant_link(node: dict[str, Any], value: str) -> str | None:
+            target = comparable(value)
+            if not target:
+                return None
+            found: str | None = None
+
+            def visit(current: dict[str, Any]) -> None:
+                nonlocal found
+                if found:
+                    return
+                current_value = current.get("contentText") or current.get("label") or current.get("text") or ""
+                if current.get("link_id") and comparable(current_value) == target:
+                    found = current["link_id"]
+                    return
+                for child in current.get("children", []):
+                    visit(child)
+
+            for child in node.get("children", []):
+                visit(child)
+            return found
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
             candidates: list[tuple[int, float, int, str]] = []
@@ -852,7 +936,8 @@ class V2SessionService:
             if tag == "h1" and value.casefold() in session.page.title.casefold():
                 value = ""
             if value and (structural or not node.get("children")):
-                link = node.get("link_id")
+                descendant_link = matching_descendant_link(node, value)
+                link = node.get("link_id") or descendant_link
                 suffix = link_suffix(link)
                 lines.append(f"{'  ' * depth}- {compact(value)}{suffix}")
                 depth += 1 if node.get("children") and structural else 0
@@ -861,6 +946,9 @@ class V2SessionService:
                 # the paragraph itself is linked, while its full text is
                 # available from the text handle.
                 if tag == "p":
+                    return
+                child_values = [child_value for child in node.get("children", []) for child_value in local_values(child)]
+                if descendant_link and not any(comparable(child_value) != comparable(value) for child_value in child_values):
                     return
             emit_children(node, depth)
 
