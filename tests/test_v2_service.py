@@ -43,6 +43,9 @@ class FakeV2Browser:
     async def visible_links(self):
         return [{"label": "View", "href": "https://example.test/product"}]
 
+    async def navigation_links(self):
+        return []
+
     async def visible_repeating_blocks(self):
         return [{"label": "Products", "count": 2, "fields": ["title", "price", "actions"], "items": [{"label": "Book", "text": "Book £10", "fields": ["title", "price"], "actions": []}]}]
 
@@ -193,7 +196,7 @@ def test_v2_projection_places_linked_image_alt_and_media_handle_locally():
     assert "- Sunset over Birmingham canals [m1] [l1]" in output
     resolved = run(service.resolve(session.id, session.page.id, ["m1", "l1"]))
     assert "[m1] alt: Sunset over Birmingham canals · 640×360 · https://images.example.test/birmingham.jpg" in resolved
-    assert "[l1] https://example.test/gallery" in resolved
+    assert "[l1] Sunset over Birmingham canals — https://example.test/gallery" in resolved
     run(service.close_all())
 
 
@@ -408,7 +411,7 @@ def test_v2_resolve_combines_text_link_and_media_handles():
     output = run(service.resolve(session.id, session.page.id, ["t6", "l1", "m1"]))
 
     assert "[t6] Dimensions: 50 x 4.7 x 15cm." in output
-    assert "[l1] https://example.test/product" in output
+    assert "[l1] View — https://example.test/product" in output
     assert "[m1] alt: Cover · 100×100" in output
     run(service.close_all())
 
@@ -602,4 +605,49 @@ def test_v2_projection_does_not_flatten_repeated_article_sections():
     assert "Repeated items" not in output
     assert "Early life" in output
     assert "Career" in output
+    run(service.close_all())
+
+
+def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
+    class NewsBrowser(FakeV2Browser):
+        async def visible_links(self):
+            return []
+
+        async def navigation_links(self):
+            return [
+                {"label": "TV", "href": "https://news.test/tv?utm_source=header", "depth": 0, "visible": True},
+                {"label": "Film", "href": "https://news.test/film", "depth": 0, "visible": True},
+                {"label": "Business", "href": "https://news.test/business", "depth": 1, "visible": False},
+                # Sticky/mobile copies should not inflate the route bar or tree.
+                {"label": "TV", "href": "https://news.test/tv", "depth": 0, "visible": True},
+            ]
+
+        async def content_geometry(self, *, viewport_only=False, max_nodes=2000):
+            def card(index):
+                y = 100 + index * 160
+                title = f"TV headline {index}"
+                return {"tag": "article", "sourceTag": "article", "label": "", "text": "", "state": "visible", "rect": [0, y, 600, 140], "children": [
+                    {"tag": "h2", "sourceTag": "h2", "label": "", "text": title, "href": f"https://news.test/story-{index}", "state": "visible", "rect": [0, y, 500, 30], "children": []},
+                    {"tag": "a", "sourceTag": "a", "label": "", "text": "TV", "href": "https://news.test/tv", "state": "visible", "rect": [0, y + 40, 40, 20], "children": []},
+                ]}
+            return {"tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 900],
+                    "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["heading", "image", "text"]},
+                    "children": [card(1), card(2), card(3)]}
+
+    service = V2SessionService(browser_factory=NewsBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, output = run(service.create(url="https://news.test"))
+
+    assert "Routes: TV [l1] · Film [l2]" in output
+    assert "More navigation [n1]" in output
+    assert output.count("TV [l1]") == 1
+    assert output.count("[l1]") == 4  # route introduction plus one positional marker per card
+    navigation = run(service.navigation(session.id, session.page.id, "n1"))
+    assert navigation.count("TV [l1]") == 1
+    assert "  - Business [l3]" in navigation
+
+    session, second = run(service.follow(session.id, session.page.id, "l1"))
+    assert session.page.id == "p2"
+    assert "Routes: [l1] · [l2]" in second
+    resolved = run(service.resolve(session.id, session.page.id, ["l1"]))
+    assert "TV — https://news.test/tv" in resolved
     run(service.close_all())

@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
@@ -169,11 +169,11 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
-        if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
-            print("Enter lN, iN [iN…], bN, tN, rN [rN…], s words, fm, fh, or q.", flush=True)
+        if not re.fullmatch(r"[lbnx tmf]\d+".replace(" ", ""), selection):
+            print("Enter lN, nN, iN [iN…], bN, tN, rN [rN…], s words, fm, fh, or q.", flush=True)
             continue
         kind = selection[0]
-        action = {"l": "Following", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]
+        action = {"l": "Following", "n": "Opening", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]
         print(f"{action} {selection} through the API…", flush=True)
         try:
             request_headers = {"X-Session-Id": session_id}
@@ -184,6 +184,8 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
                 output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/links/{selection}/follow", headers=request_headers)
             elif kind == "b":
                 output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/controls/{selection}/expand", headers=request_headers)
+            elif kind == "n":
+                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/navigation/{selection}", headers=request_headers)
             elif kind == "x":
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/expand/{selection}", headers=request_headers)
             elif kind == "t":

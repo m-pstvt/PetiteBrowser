@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 import re
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -16,6 +16,24 @@ from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page,
 
 V2_SESSION_TTL = timedelta(minutes=5)
 COMPACT_TEXT_MIN_WORDS = 20
+TRACKING_QUERY_KEYS = {"_gl", "fbclid", "gclid", "msclkid"}
+
+
+def _canonical_link_url(value: str) -> str:
+    """Conservatively normalize a URL for stable session-local handles."""
+    parsed = urlparse(value)
+    query = urlencode([
+        (key, item) for key, item in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.casefold().startswith("utm_") and key.casefold() not in TRACKING_QUERY_KEYS
+    ], doseq=True)
+    return urlunparse((parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path, parsed.params, query, parsed.fragment))
+
+
+def _good_link_label(value: str) -> bool:
+    value = " ".join((value or "").split())
+    return bool(value and not re.fullmatch(
+        r"(?:click here|read more|learn more|more|image|photo|picture|select|open|go|link|view)", value, re.I
+    ))
 
 
 class V2SessionExpiredError(KeyError):
@@ -56,6 +74,7 @@ class V2Page:
     control_groups: list[ControlGroup] = field(default_factory=list)
     page_map: PageMap = field(default_factory=PageMap)
     geometry: dict[str, Any] = field(default_factory=dict)
+    navigation: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -71,6 +90,10 @@ class V2Session:
     next_text: int = 1
     next_media: int = 1
     next_expand: int = 1
+    stable_links: dict[str, str] = field(default_factory=dict)
+    stable_link_labels: dict[str, str] = field(default_factory=dict)
+    link_ids_by_url: dict[str, str] = field(default_factory=dict)
+    introduced_links: set[str] = field(default_factory=set)
 
 
 class V2SessionService:
@@ -82,12 +105,27 @@ class V2SessionService:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._sessions: dict[str, V2Session] = {}
 
+    def _register_link(self, session: V2Session, href: str, label: str = "") -> str:
+        href = _canonical_link_url(href)
+        link_id = session.link_ids_by_url.get(href)
+        if link_id is None:
+            link_id = f"l{session.next_link}"
+            session.next_link += 1
+            session.link_ids_by_url[href] = link_id
+            session.stable_links[link_id] = href
+        current = session.stable_link_labels.get(link_id, "")
+        label = " ".join((label or "").split())
+        if label and (not current or (_good_link_label(label) and not _good_link_label(current)) or len(label) > len(current)):
+            session.stable_link_labels[link_id] = label
+        return link_id
+
     async def _render(self, session: V2Session, url: str) -> V2Page:
         browser = session.browser
         geometry = await browser.content_geometry(max_nodes=5000)
         atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
+        navigation_links = await browser.navigation_links() if hasattr(browser, "navigation_links") else []
         controls: dict[str, dict[str, Any]] = {}
         seen_control_targets: set[str] = set()
         for control in await browser.sampled_accordion_controls():
@@ -111,31 +149,63 @@ class V2SessionService:
         for form in await browser.visible_forms():
             form_id = f"f{len(forms) + 1}"
             forms[form_id] = {**form, "id": form_id, "values": {}}
-        link_map: dict[str, str] = {}
-        labels: dict[str, str] = {}
+        current_link_ids: set[str] = set()
         for link in links:
-            link_id = f"l{session.next_link}"
-            session.next_link += 1
-            link_map[link_id] = link["href"]
-            labels[link_id] = link["label"]
+            current_link_ids.add(self._register_link(session, link["href"], link["label"]))
+
+        navigation_items: list[dict[str, Any]] = []
+        seen_navigation: set[tuple[str, str]] = set()
+        for link in navigation_links[:250]:
+            label = " ".join((link.get("label") or "").split())
+            href = link.get("href") or ""
+            if not href or not _good_link_label(label):
+                continue
+            link_id = self._register_link(session, href, label)
+            current_link_ids.add(link_id)
+            key = (link_id, label.casefold())
+            if key in seen_navigation:
+                continue
+            seen_navigation.add(key)
+            navigation_items.append({
+                "label": label, "link_id": link_id, "depth": max(0, int(link.get("depth", 0))),
+                "visible": bool(link.get("visible", False)),
+            })
+
+        utility = re.compile(r"^(?:account|basket|bag|cart|contact|delivery|help|login|log in|register|search|store finder|track(?: order)?)$", re.I)
+        top_navigation: list[dict[str, Any]] = []
+        seen_top: set[str] = set()
+        current_host = urlparse(url).netloc.casefold()
+        for item in navigation_items:
+            target = session.stable_links[item["link_id"]]
+            target_host = urlparse(target).netloc.casefold()
+            label = item["label"]
+            if (not item["visible"] or item["link_id"] in seen_top or target_host not in {"", current_host}
+                    or len(label) > 40 or len(label.split()) > 5 or utility.fullmatch(label)):
+                continue
+            seen_top.add(item["link_id"])
+            top_navigation.append(item)
+            if len(top_navigation) >= 12:
+                break
+        navigation = {"id": "n1", "top": top_navigation, "items": navigation_items} if navigation_items else {}
 
         # The map needs link IDs at their rendered location. visible_links()
         # only samples a viewport, while the geometry map can contain a full
         # product grid, so index meaningful in-content anchors from the map too.
-        href_ids = {href: link_id for link_id, href in link_map.items()}
+        href_ids = dict(session.link_ids_by_url)
 
         def index_geometry_links(node: dict[str, Any]) -> None:
             href = node.get("href") or ""
             label = " ".join((node.get("label") or node.get("text") or "").split())
             if href:
-                link_id = href_ids.get(href)
+                canonical = _canonical_link_url(href)
+                link_id = href_ids.get(canonical)
                 if link_id is None:
-                    link_id = f"l{session.next_link}"
-                    session.next_link += 1
-                    href_ids[href] = link_id
-                    link_map[link_id] = href
-                    labels[link_id] = label or href
+                    link_id = self._register_link(session, href, label or href)
+                    href_ids[canonical] = link_id
+                elif label:
+                    self._register_link(session, href, label)
                 node["link_id"] = link_id
+                current_link_ids.add(link_id)
             for child in node.get("children", []):
                 index_geometry_links(child)
 
@@ -210,8 +280,9 @@ class V2SessionService:
                 session.next_item += 1
                 actions = []
                 for action in raw_item.get("actions", []):
-                    action_id = href_ids.get(action.get("href", "")) or next((candidate for candidate, label in labels.items() if label.casefold() == action.get("label", "").casefold()), None)
+                    action_id = href_ids.get(_canonical_link_url(action.get("href", ""))) or next((candidate for candidate, label in session.stable_link_labels.items() if label.casefold() == action.get("label", "").casefold()), None)
                     if action_id:
+                        current_link_ids.add(action_id)
                         actions.append({"id": action_id, "label": action["label"]})
                 rect = tuple(raw_item.get("rect", [0, 0, 0, 0]))
                 map_items.append(PageMapItem(item_id, block_id, raw_item.get("label", ""), raw_item.get("text", ""), raw_item.get("state", "offscreen"), raw_item.get("fields", []), rect, actions, raw_item.get("metadata", {})))
@@ -257,7 +328,10 @@ class V2SessionService:
         if any("price" in block.fields and block.visible_items for block in page_map.blocks.values()) and sections:
             summary = sections[0].get("summary", "").split("Product List", maxsplit=1)[0].strip()
             sections = [{**sections[0], "summary": summary}] if summary else []
-        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media, link_map, labels, text_handles, controls, forms, control_groups, page_map, geometry)
+        return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media,
+                      {link_id: session.stable_links[link_id] for link_id in current_link_ids},
+                      {link_id: session.stable_link_labels.get(link_id, "") for link_id in current_link_ids}, text_handles,
+                      controls, forms, control_groups, page_map, geometry, navigation)
 
     def _markdown(self, session: V2Session) -> str:
         return self._projection_markdown(session)
@@ -292,7 +366,7 @@ class V2SessionService:
     async def follow(self, session_id: str, page_id: str, link_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)
         try:
-            target = session.page.links[link_id]
+            target = session.stable_links.get(link_id) or session.page.links[link_id]
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         final_url = await session.browser.navigate(target)
@@ -355,8 +429,10 @@ class V2SessionService:
             if handle_id in session.page.text:
                 excerpt, start, end, total = word_excerpt(session.page.text[handle_id], 0, 100)
                 lines.append(f"- [{handle_id}] {excerpt}{'…' if end < total else ''} [{handle_id};w:{start}-{max(start, end - 1)}/{total}]")
-            elif handle_id in session.page.links:
-                lines.append(f"- [{handle_id}] {session.page.links[handle_id]}")
+            elif handle_id in session.page.links or handle_id in session.stable_links:
+                label = session.stable_link_labels.get(handle_id) or session.page.link_labels.get(handle_id, "")
+                target = session.stable_links.get(handle_id) or session.page.links[handle_id]
+                lines.append(f"- [{handle_id}] {label + ' — ' if label else ''}{target}")
             elif handle_id in session.page.media:
                 media = session.page.media[handle_id]
                 meta = f"alt: {media.get('alt') or '(none)'} · {media.get('width', 0)}×{media.get('height', 0)}"
@@ -592,7 +668,7 @@ class V2SessionService:
                     alt = " ".join((current.get("label") or "").split())
                     normalized = comparable(alt)
                     link_id = current.get("link_id")
-                    if link_id and link_id in emitted_links:
+                    if link_id and link_id in response_links:
                         linked_label = comparable(session.page.link_labels.get(link_id, ""))
                         if linked_label:
                             nearby_values.append(linked_label)
@@ -603,7 +679,7 @@ class V2SessionService:
                     if _useful_image_alt(alt) and normalized not in seen_alt:
                         seen_alt.add(normalized)
                         media_handle = f" [{current['media_id']}]" if current.get("media_id") else ""
-                        link = link_suffix(link_id) if include_links else ""
+                        link = link_suffix(link_id) if include_links and link_id not in response_links else ""
                         if not duplicate:
                             preview = alt if len(alt.split()) <= 8 else f"{first_words(alt)}…"
                             tokens.append(f"{preview}{media_handle}{link}")
@@ -827,17 +903,46 @@ class V2SessionService:
 
         select_primary_repeat(tree)
 
-        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
+        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media · n navigation]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
         below_lines: list[tuple[int, str]] = []
         has_below_viewport = False
         emitted: set[tuple[int, int, int, int]] = set()
-        emitted_links: set[str] = set()
+        response_links: set[str] = set()
 
         def link_suffix(link_id: str | None) -> str:
-            if not link_id or link_id in emitted_links:
+            if not link_id:
                 return ""
-            emitted_links.add(link_id)
+            response_links.add(link_id)
+            session.introduced_links.add(link_id)
             return f" [{link_id}]"
+
+        def display_link(link_id: str, label: str) -> str:
+            introduced = link_id in session.introduced_links
+            suffix = link_suffix(link_id).strip()
+            return suffix if introduced else f"{compact(label)} {suffix}"
+
+        top_routes = session.page.navigation.get("top", [])
+        route_link_ids = {item["link_id"] for item in top_routes}
+        route_labels = {item["link_id"]: item["label"] for item in top_routes}
+        if top_routes:
+            lines.append("Routes: " + " · ".join(display_link(item["link_id"], item["label"]) for item in top_routes))
+        if session.page.navigation.get("items"):
+            lines.append("More navigation [n1]")
+        if top_routes or session.page.navigation.get("items"):
+            lines.append("")
+
+        def contextual_route_links(node: dict[str, Any], primary: str | None) -> list[str]:
+            found: list[str] = []
+
+            def visit(current: dict[str, Any]) -> None:
+                link_id = current.get("link_id")
+                if link_id in route_link_ids and link_id != primary and link_id not in found:
+                    found.append(link_id)
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return found[:2]
 
         def event_position(value: dict[str, Any]) -> tuple[int, int]:
             rect = value.get("rect") or [0, 0, 0, 0]
@@ -933,9 +1038,17 @@ class V2SessionService:
                         values = [compact(title)] if title else []
                     if values:
                         link = primary_link_id(child)
+                        if link and link in session.introduced_links:
+                            known = comparable(session.page.link_labels.get(link, ""))
+                            values = [value for value in values if comparable(value) != known] or values
                         suffix = link_suffix(link)
                         media_values = image_tokens(child, values)[:3] if detailed else []
-                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join([*values, *media_values])}{suffix}")
+                        contextual_ids = contextual_route_links(child, link)
+                        contextual_labels = {comparable(route_labels.get(link_id, "")) for link_id in contextual_ids}
+                        values = [value for value in values if comparable(value) not in contextual_labels]
+                        context_links = [display_link(link_id, route_labels.get(link_id, link_id))
+                                         for link_id in contextual_ids]
+                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join([*values, *media_values, *context_links])}{suffix}")
                         emitted_items += 1
                 remaining = repeat["items"] - min(repeat["items"], emitted_items)
                 if remaining:
@@ -990,8 +1103,11 @@ class V2SessionService:
             if value and (structural or not node.get("children")):
                 descendant_link = matching_descendant_link(node, value)
                 link = node.get("link_id") or descendant_link
+                introduced = bool(link and link in session.introduced_links)
                 suffix = link_suffix(link)
-                lines.append(f"{'  ' * depth}- {compact(value)}{suffix}")
+                known = comparable(session.page.link_labels.get(link, "")) if link else ""
+                shown = "" if introduced and comparable(value) == known else compact(value)
+                lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
                 depth += 1 if node.get("children") and structural else 0
                 # A paragraph's inline anchors are part of its prose, not
                 # separate child content. Their targets remain addressable if
@@ -1023,6 +1139,23 @@ class V2SessionService:
         """Return the canonical geometry-backed V2 Markdown projection."""
         session = await self.get(session_id, page_id)
         return self._projection_markdown(session, max_items=max_items)
+
+    async def navigation(self, session_id: str, page_id: str, navigation_id: str) -> str:
+        """Expand the compact rendered navigation tree."""
+        session = await self.get(session_id, page_id)
+        navigation = session.page.navigation
+        if navigation_id != navigation.get("id"):
+            raise KeyError("UNKNOWN_ELEMENT_ID")
+        items = navigation.get("items", [])
+        lines = [f"## Navigation [{navigation_id}]", ""]
+        if not items:
+            return "\n".join([*lines, "No navigation routes found."]) + "\n"
+        minimum_depth = min(item.get("depth", 0) for item in items)
+        for item in items:
+            depth = max(0, min(5, item.get("depth", 0) - minimum_depth))
+            lines.append(f"{'  ' * depth}- {item['label']} [{item['link_id']}]")
+            session.introduced_links.add(item["link_id"])
+        return "\n".join(lines) + "\n"
 
     async def expand_control(self, session_id: str, page_id: str, control_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)

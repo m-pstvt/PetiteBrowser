@@ -743,6 +743,39 @@ class BrowserSession:
             """links => links.flatMap(link => { const box = link.getBoundingClientRect(); const label = (link.innerText || link.getAttribute("aria-label") || "").replace(/\s+/g, " " ).trim(); const landmark = link.closest("footer, [role=contentinfo]") ? "footer" : (link.closest("nav, header, [role=navigation]") ? "nav" : ""); return box.width && box.height && box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth && label ? [{label: label, href: link.href, landmark, y: Math.round(box.top)}] : []; })""",
         )
 
+    async def navigation_links(self) -> list[dict[str, Any]]:
+        """Return compact rendered header/navigation routes, including hidden submenus."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const roots = [...document.querySelectorAll('header, nav, [role="navigation"]')]
+                .filter(root => !root.closest('footer'));
+            const output = [];
+            for (const root of roots) {
+                const anchors = [...root.querySelectorAll('a[href]')];
+                for (const anchor of anchors) {
+                    const label = clean(anchor.innerText || anchor.getAttribute('aria-label') || anchor.querySelector('img[alt]')?.alt || '');
+                    const rawHref = anchor.getAttribute('href') || '';
+                    if (!label || !rawHref || rawHref.startsWith('javascript:') || rawHref === '#') continue;
+                    let href;
+                    try { href = new URL(rawHref, document.baseURI).href; } catch { continue; }
+                    const box = anchor.getBoundingClientRect();
+                    const style = getComputedStyle(anchor);
+                    const visible = Boolean(box.width && box.height && style.display !== 'none' && style.visibility !== 'hidden'
+                        && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth);
+                    let depth = 0;
+                    let current = anchor.parentElement;
+                    while (current && current !== root) {
+                        if (current.matches('ul, ol, [role="menu"], [role="group"]')) depth += 1;
+                        current = current.parentElement;
+                    }
+                    output.push({label, href, depth: Math.max(0, depth - 1), visible});
+                }
+            }
+            return output;
+        }""")
+
     async def visible_accordion_controls(self) -> list[dict[str, Any]]:
         """Return visible collapsed disclosure controls with stable DOM selectors."""
         if self.page is None:

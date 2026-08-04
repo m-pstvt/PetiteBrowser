@@ -185,7 +185,7 @@ page text.
 ```md
 ## Search results [block:g1; items:48; fields:title,price,rating,availability,actions]
 
-- Trail shoes — £90 [item:i1] [link:l1 View]
+- Trail shoes · £90 [l4]
 
 [expand:x1; remaining:47]
 ```
@@ -210,7 +210,9 @@ endpoint, but do not burden the default reading response.
 
 Every endpoint response, including form and session lifecycle responses, uses
 `Content-Type: text/markdown`. Responses use compact, readable Markdown and
-short bracketed handles; they do not use JSON envelopes. IDs are opaque and scoped to a session and page revision.
+short bracketed handles; they do not use JSON envelopes. IDs are opaque. Link
+IDs are stable for the session; page content, control, text, and media IDs are
+scoped to a page revision.
 Normal responses omit raw URLs; link targets are followed through their short
 IDs. Request bodies may remain JSON where field values or confirmation data are
 submitted.
@@ -220,6 +222,7 @@ submitted.
 | `POST /v2/sessions` | Open a URL and return its compact viewport page. |
 | `GET /v2/pages/{page_id}` | Re-read the current page in compact form. |
 | `GET /v2/pages/{page_id}/source?format=md|html` | Return an unsuppressed rendered-page diagnostic. |
+| `GET /v2/pages/{page_id}/navigation/{navigation_id}` | Expand a deferred header or mega-menu tree. |
 | `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
 | `GET /v2/pages/{page_id}/search` | Search the complete stored page model, including offscreen text and metadata. |
@@ -246,8 +249,8 @@ The default response has this shape:
 
 [session:s1] [page:p1] [revision:1] [expires:2026-08-01T12:05:00Z]
 
-## Main menu [navigation:n1]
-[expand:x1]
+Routes: TV [l1] · Film [l2] · Business [l3]
+More navigation [n1]
 
 ## Products [block:g1; items:48; fields:title,price,actions]
 
@@ -311,12 +314,16 @@ artifacts and must not be used as normal LLM reading responses.
 4. Mark visible, below-viewport, collapsed, hidden, and uncertain elements.
 5. Remove or compact boilerplate: menus, repeated navigation, footers, cookie
    controls, and repeated page chrome. Retain each as an explicitly labelled
-   group/handle when it may be useful.
+   group/handle when it may be useful. Emit a compact set of visible top routes
+   and defer hidden mega-menu descendants behind one navigation handle. Do not
+   repeat equivalent footer paths.
 6. Build the semantic atom tree, detecting sections, repeating blocks, lists,
    items, actions, long text, and media. Attach descendants to their nearest
    meaningful parent.
 7. Register compact IDs and serialize only the viewport-visible compact tree as
-   Markdown.
+   Markdown. Reuse canonical URL IDs for the whole session. After a link first
+   appears as `Label [lN]`, later meaningful occurrences may use bare `[lN]` to
+   preserve positional context without repeating the label.
 8. On navigation or expansion, increment the page revision and rebuild the
    affected model from the retained browser context.
 
@@ -327,8 +334,9 @@ to appear in the default response.
 ## 8. Interaction and safety
 
 Sessions expire after five minutes of inactivity. ID lookup after expiry returns
-`410 SESSION_EXPIRED`. IDs from another page revision return
-`409 PAGE_NOT_CURRENT`.
+`410 SESSION_EXPIRED`. A stale page ID or a page-scoped handle from another
+revision returns `409 PAGE_NOT_CURRENT`; a registered link ID remains followable
+and resolvable until the session ends.
 
 Errors also use compact Markdown, beginning with a machine-readable handle such
 as `[error:SESSION_EXPIRED; retryable:false]`, followed by one concise
@@ -358,7 +366,9 @@ query parameters.
 7. A product grid or repeated result row is represented as one
    `repeating_block` with an explicit shared schema and item-local values;
    visually adjacent non-matching cards are not merged into it.
-8. Menus and repeated chrome are compacted without preventing navigation.
+8. Menus and repeated chrome are compacted without preventing navigation: top
+   routes remain visible, the larger tree is available through `nN`, and paths
+   repeated by mobile/sticky headers or footers are not re-labelled.
 9. Media metadata and verbose alt text are absent from the initial response and
    available through tagged media lookups.
 10. Normal page extraction has no OCR dependency or OCR wait.

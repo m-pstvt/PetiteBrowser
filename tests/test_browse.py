@@ -82,3 +82,28 @@ def test_interactive_full_diagnostics_reuse_current_page(monkeypatch, capsys):
         ("http://127.0.0.1:8000/v2/pages/p1/source?format=md", {"X-Session-Id": "s1"}),
         ("http://127.0.0.1:8000/v2/pages/p1/source?format=html", {"X-Session-Id": "s1"}),
     ]
+
+
+def test_interactive_navigation_reuses_current_page(monkeypatch, capsys):
+    requested = []
+    selections = iter(("n1", "q"))
+    monkeypatch.setattr(_MODULE, "_post", lambda *args, **kwargs: (
+        "compact page", {"x-session-id": "s1", "x-page-id": "p1"}
+    ))
+
+    def fake_get(url, *, headers=None):
+        requested.append((url, headers))
+        return "## Navigation [n1]\n\n- TV [l2]\n", {}
+
+    async def fake_prompt():
+        return next(selections)
+
+    monkeypatch.setattr(_MODULE, "_get", fake_get)
+    monkeypatch.setattr(_MODULE, "_prompt", fake_prompt)
+    monkeypatch.setattr(_MODULE, "_delete", lambda *args, **kwargs: ("", {}))
+
+    import asyncio
+    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000"))
+
+    assert "TV [l2]" in capsys.readouterr().out
+    assert requested == [("http://127.0.0.1:8000/v2/pages/p1/navigation/n1", {"X-Session-Id": "s1"})]

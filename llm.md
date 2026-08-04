@@ -24,10 +24,13 @@ with a compact legend and may contain these scoped opaque handles:
 - `[tN;w:N]` — deferred text with total word count.
 - `[bN]` — expandable disclosure, such as product details.
 - `[mN]` — media asset.
+- `[nN]` — deferred navigation tree (for example, a hidden mega-menu).
 - `## Below viewport [BV]` — one outline of offscreen sections whose bodies
   were not sent; search still covers their stored content.
 
-Never invent a handle. Handles apply only to the current session and page.
+Never invent a handle. Link handles remain valid for the session; other handles
+apply to the current page. After a link is introduced as `Label [lN]`, a later
+bare `[lN]` means that same link at its current position.
 Useful images appear in place as `alt text [mN]`; a linked image may also have
 `[lN]`. Resolve `mN` for its full alt text, dimensions, and source URL.
 
@@ -83,6 +86,8 @@ Useful images appear in place as `alt text [mN]`; a linked image may also have
   Request more context when it matters.
 - Ignore menus, filters, and generic controls unless an explicitly exposed
   handle is relevant to the task.
+- Use the compact `Routes:` line for primary sections; open `nN` only when the
+  needed route is hidden in the larger navigation tree.
 - Use 1–20 IDs with `/resolve`; it is cheaper than several individual calls.
 
 Sessions expire after five minutes of inactivity.
