@@ -424,8 +424,13 @@ class BrowserSession:
             const stateOf = element => {
                 const style = getComputedStyle(element);
                 const box = element.getBoundingClientRect();
-                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || !box.width || !box.height || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]')) return 'hidden';
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]')) return 'hidden';
+                // CSS layout wrappers can have no box of their own while
+                // their children render normally (for example display-like
+                // grid/contents shells). Keep traversing those containers.
+                if ((!box.width || !box.height) && !element.children.length) return 'hidden';
                 if (element.getAttribute('aria-expanded') === 'false') return 'collapsed';
+                if (!box.width || !box.height) return 'visible';
                 if (box.bottom <= 0) return 'above_viewport';
                 if (box.top >= innerHeight) return 'below_viewport';
                 return 'visible';
@@ -554,7 +559,12 @@ class BrowserSession:
             // When a page declares its primary content, use it as the map
             // root. Many commerce headers are div-based rather than nav tags.
             const root = document.querySelector('main, [role="main"], article') || document.body;
-            const tree = walk(root) || {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+            let tree = walk(root);
+            if (!tree && root !== document.body) {
+                visited = 0;
+                tree = walk(document.body);
+            }
+            tree ||= {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
             annotateRepeats(tree);
             return tree;
         }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
@@ -564,6 +574,61 @@ class BrowserSession:
         if self.page is None:
             raise RuntimeError("browser session is not open")
         return await self.page.content()
+
+    async def diagnostic_markdown(self) -> str:
+        """Return an unsuppressed Markdown diagnostic of the rendered document."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        data = await self.page.evaluate(r"""() => {
+            const clean = value => (value || '').replace(/[\t ]+/g, ' ').trim();
+            const links = [...document.querySelectorAll('a[href]')].map(link => ({
+                label: clean(link.innerText || link.getAttribute('aria-label') || link.getAttribute('title')),
+                source: link.href || link.getAttribute('href') || '',
+            }));
+            const images = [...document.querySelectorAll('img')].map(image => {
+                const box = image.getBoundingClientRect();
+                return {
+                    alt: clean(image.getAttribute('alt') || image.getAttribute('aria-label')),
+                    source: image.currentSrc || image.src || '',
+                    width: Math.round(box.width),
+                    height: Math.round(box.height),
+                };
+            });
+            const text = document.body?.innerText || '';
+            return {
+                title: document.title || '',
+                url: location.href,
+                ready: document.readyState,
+                elements: document.body?.querySelectorAll('*').length || 0,
+                text,
+                links,
+                images,
+            };
+        }""")
+        text = re.sub(r"\n[\t ]*\n(?:[\t ]*\n)+", "\n\n", (data.get("text") or "").strip())
+        lines = [f"# {data.get('title') or '(untitled page)'}", "",
+                 "[diagnostic:full rendered page]", f"[url:{data.get('url') or ''}]",
+                 f"[ready:{data.get('ready') or 'unknown'}; elements:{data.get('elements', 0)}; text-chars:{len(text)}]",
+                 "", "## Rendered text", "", text or "(no rendered body text)"]
+
+        seen_links: set[tuple[str, str]] = set()
+        links: list[dict[str, Any]] = []
+        for link in data.get("links", []):
+            key = (link.get("label") or "", link.get("source") or "")
+            if key not in seen_links:
+                seen_links.add(key)
+                links.append(link)
+        lines.extend(("", f"## Links [count:{len(links)}]", ""))
+        for link in links:
+            lines.append(f"- {link.get('label') or '(unlabelled)'} — {link.get('source') or '(no target)'}")
+
+        images = data.get("images", [])
+        lines.extend(("", f"## Images [count:{len(images)}]", ""))
+        for image in images:
+            lines.append(
+                f"- {image.get('alt') or '(no alt)'} — {image.get('width', 0)}×{image.get('height', 0)} — {image.get('source') or '(no source)'}"
+            )
+        return "\n".join(lines).rstrip() + "\n"
 
     async def readable_content_html(self) -> str:
         """Return visible primary DOM roots for same-snapshot differential tests."""

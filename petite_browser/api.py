@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from .browser import Viewport
@@ -241,6 +241,19 @@ def create_app(service: SessionService | None = None) -> FastAPI:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v2/pages/{page_id}/source")
+    async def v2_diagnostic_source(page_id: str, request: Request, format: str = "md", x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            content, media_type = await request.app.state.v2_session_service.diagnostic_source(
+                x_session_id, page_id, format=format.casefold()
+            )
+            return Response(content=content, media_type=media_type, headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SOURCE_FORMAT]") from error
 
     @app.get("/v2/pages/{page_id}/hierarchy", response_class=PlainTextResponse)
     async def v2_hierarchy(page_id: str, request: Request, viewport_only: bool = False, max_nodes: int = 2000, x_session_id: str = Header(alias="X-Session-Id")):

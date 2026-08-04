@@ -60,6 +60,12 @@ class FakeV2Browser:
     async def visible_media(self):
         return [{"type": "img", "alt": "Cover", "source": "https://example.test/cover.jpg", "width": 100, "height": 100}]
 
+    async def diagnostic_markdown(self):
+        return "# Full diagnostic\n"
+
+    async def rendered_html(self):
+        return "<html><body>Full diagnostic</body></html>"
+
     async def visible_accordion_controls(self):
         return []
 
@@ -110,6 +116,20 @@ def test_v2_service_hierarchy_preserves_nested_dom_nodes():
     assert "  - `article`" in output
     assert "    - `span`" in output
     assert "£39" in output
+    run(service.close_all())
+
+
+def test_v2_service_returns_full_rendered_diagnostics():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    markdown, markdown_type = run(service.diagnostic_source(session.id, session.page.id, format="md"))
+    html, html_type = run(service.diagnostic_source(session.id, session.page.id, format="html"))
+
+    assert markdown == "# Full diagnostic\n"
+    assert markdown_type == "text/markdown"
+    assert html == "<html><body>Full diagnostic</body></html>"
+    assert html_type == "text/html"
     run(service.close_all())
 
 

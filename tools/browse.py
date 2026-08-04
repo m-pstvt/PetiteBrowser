@@ -80,8 +80,10 @@ async def _prompt() -> str:
     return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, or q: ")
 
 
-async def browse(url: str, server: str, api_version: int = 2) -> None:
+async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
     """Create one API session, then follow short IDs until the user quits."""
+    if diagnostic_format and api_version != 2:
+        raise RuntimeError("--full is available only with API version 2")
     server = server.rstrip("/")
     prefix = f"{server}/v{api_version}"
     print(f"Requesting {url} from {prefix}…", flush=True)
@@ -95,6 +97,20 @@ async def browse(url: str, server: str, api_version: int = 2) -> None:
         raise RuntimeError(
             "The server response did not include session metadata. Restart the FastAPI server with the current code."
         ) from error
+
+    if diagnostic_format:
+        try:
+            output, _ = await asyncio.to_thread(
+                _get,
+                f"{prefix}/pages/{page_id}/source?{urlencode({'format': diagnostic_format})}",
+                headers={"X-Session-Id": session_id},
+            )
+            print("\n" + output)
+        finally:
+            await asyncio.to_thread(
+                _delete, f"{prefix}/sessions/{session_id}", headers={"X-Session-Id": session_id}
+            )
+        return
 
     while True:
         print("\n" + output)
@@ -179,8 +195,9 @@ def main() -> int:
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
     parser.add_argument("--api-version", type=int, choices=(1, 2), default=2, help="API version (default: 2; use 1 for the legacy client)")
+    parser.add_argument("--full", choices=("md", "html"), help="Print the unsuppressed rendered page diagnostic and exit")
     args = parser.parse_args()
-    asyncio.run(browse(args.url, args.server, args.api_version))
+    asyncio.run(browse(args.url, args.server, args.api_version, args.full))
     return 0
 
 

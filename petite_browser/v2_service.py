@@ -513,6 +513,15 @@ class V2SessionService:
         lines.extend(self._hierarchy_lines(tree))
         return "\n".join(lines) + "\n"
 
+    async def diagnostic_source(self, session_id: str, page_id: str, *, format: str = "md") -> tuple[str, str]:
+        """Return an unsuppressed rendered-page artifact for extraction diagnostics."""
+        session = await self.get(session_id, page_id)
+        if format == "md":
+            return await session.browser.diagnostic_markdown(), "text/markdown"
+        if format == "html":
+            return await session.browser.rendered_html(), "text/html"
+        raise ValueError("format must be md or html")
+
     async def patterns(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
         """Return approximate repeated subtree patterns discovered in geometry."""
         session = await self.get(session_id, page_id)

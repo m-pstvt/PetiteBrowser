@@ -219,6 +219,7 @@ submitted.
 | --- | --- |
 | `POST /v2/sessions` | Open a URL and return its compact viewport page. |
 | `GET /v2/pages/{page_id}` | Re-read the current page in compact form. |
+| `GET /v2/pages/{page_id}/source?format=md|html` | Return an unsuppressed rendered-page diagnostic. |
 | `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
 | `GET /v2/pages/{page_id}/search` | Search the complete stored page model, including offscreen text and metadata. |
@@ -285,6 +286,18 @@ the text bounds. The default maximum is 100 words.
 Returns a compact Markdown definition list for the media tag: type, alt text,
 source, dimensions, and parent handle, subject to normal redaction policy.
 `source` is the only media detail that may contain a raw URL.
+
+### 6.5 Diagnostic source
+
+`GET /v2/pages/p1/source?format=md` returns visible rendered body text plus
+complete link and image inventories from the current Playwright snapshot. It
+also reports URL, document readiness, element count, and rendered text length.
+It does not use the compact projection or Crawl4AI, so it remains useful when
+the normal response is unexpectedly empty.
+
+`format=html` returns Playwright's complete post-JavaScript DOM snapshot with
+`Content-Type: text/html`. Both formats are intentionally unbounded diagnostic
+artifacts and must not be used as normal LLM reading responses.
 
 ## 7. Extraction pipeline
 

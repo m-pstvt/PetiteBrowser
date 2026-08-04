@@ -29,3 +29,25 @@ def test_complete_text_fetches_all_v2_chunks(monkeypatch):
     )
 
     assert output == "one two\n\nthree four\n\nfive\n\n[t1;w:0-4/5]\n"
+
+
+def test_full_diagnostic_fetches_source_and_closes_session(monkeypatch, capsys):
+    deleted = []
+
+    monkeypatch.setattr(_MODULE, "_post", lambda *args, **kwargs: (
+        "compact page", {"x-session-id": "s1", "x-page-id": "p1"}
+    ))
+
+    def fake_get(url, *, headers=None):
+        assert url.endswith("/v2/pages/p1/source?format=html")
+        assert headers == {"X-Session-Id": "s1"}
+        return "<html>full</html>", {}
+
+    monkeypatch.setattr(_MODULE, "_get", fake_get)
+    monkeypatch.setattr(_MODULE, "_delete", lambda url, *, headers=None: deleted.append((url, headers)) or ("", {}))
+
+    import asyncio
+    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000", 2, "html"))
+
+    assert "<html>full</html>" in capsys.readouterr().out
+    assert deleted == [("http://127.0.0.1:8000/v2/sessions/s1", {"X-Session-Id": "s1"})]

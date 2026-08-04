@@ -21,6 +21,17 @@ class FakePage:
     async def content(self):
         return "<html>rendered</html>"
 
+    async def evaluate(self, script):
+        return {
+            "title": "Rendered page",
+            "url": "https://example.test/final",
+            "ready": "complete",
+            "elements": 12,
+            "text": "Heading\n\nBody text",
+            "links": [{"label": "Details", "source": "https://example.test/details"}],
+            "images": [{"alt": "Product view", "source": "https://example.test/image.jpg", "width": 640, "height": 480}],
+        }
+
     async def screenshot(self, *, type):
         assert type == "png"
         return b"png"
@@ -87,6 +98,11 @@ def test_navigation_and_rendered_artifacts_use_current_page():
     assert run(session.navigate("https://example.test")) == "https://example.test/final"
     assert page.goto_calls == [("https://example.test", "domcontentloaded", 30_000)]
     assert run(session.rendered_html()) == "<html>rendered</html>"
+    diagnostic = run(session.diagnostic_markdown())
+    assert "# Rendered page" in diagnostic
+    assert "[ready:complete; elements:12; text-chars:18]" in diagnostic
+    assert "- Details — https://example.test/details" in diagnostic
+    assert "- Product view — 640×480 — https://example.test/image.jpg" in diagnostic
     assert run(session.screenshot()) == b"png"
 
 
