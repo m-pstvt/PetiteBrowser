@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
@@ -134,6 +134,19 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
+        if api_version == 2 and selection in {"fm", "fh"}:
+            diagnostic_format = "md" if selection == "fm" else "html"
+            print(f"Fetching full rendered {diagnostic_format.upper()} through the API…", flush=True)
+            try:
+                diagnostic, _ = await asyncio.to_thread(
+                    _get,
+                    f"{prefix}/pages/{page_id}/source?{urlencode({'format': diagnostic_format})}",
+                    headers={"X-Session-Id": session_id},
+                )
+                print("\n" + diagnostic)
+            except RuntimeError as error:
+                print(error)
+            continue
         resolve_ids = selection[2:].split() if selection.startswith("r ") else []
         if api_version == 2 and resolve_ids and all(re.fullmatch(r"[ltmb]\d+", handle_id) for handle_id in resolve_ids):
             print(f"Resolving {' '.join(resolve_ids)} through the API…", flush=True)
@@ -157,7 +170,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
                 print(error)
             continue
         if not re.fullmatch(r"[lbx tmf]\d+".replace(" ", ""), selection):
-            print("Enter lN, iN [iN…], bN, tN, rN [rN…], s words, or q.", flush=True)
+            print("Enter lN, iN [iN…], bN, tN, rN [rN…], s words, fm, fh, or q.", flush=True)
             continue
         kind = selection[0]
         action = {"l": "Following", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]

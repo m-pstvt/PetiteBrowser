@@ -51,3 +51,34 @@ def test_full_diagnostic_fetches_source_and_closes_session(monkeypatch, capsys):
 
     assert "<html>full</html>" in capsys.readouterr().out
     assert deleted == [("http://127.0.0.1:8000/v2/sessions/s1", {"X-Session-Id": "s1"})]
+
+
+def test_interactive_full_diagnostics_reuse_current_page(monkeypatch, capsys):
+    requested = []
+    selections = iter(("fm", "fh", "q"))
+
+    monkeypatch.setattr(_MODULE, "_post", lambda *args, **kwargs: (
+        "compact page", {"x-session-id": "s1", "x-page-id": "p1"}
+    ))
+
+    def fake_get(url, *, headers=None):
+        requested.append((url, headers))
+        return ("# full markdown" if url.endswith("format=md") else "<html>full</html>"), {}
+
+    async def fake_prompt():
+        return next(selections)
+
+    monkeypatch.setattr(_MODULE, "_get", fake_get)
+    monkeypatch.setattr(_MODULE, "_prompt", fake_prompt)
+    monkeypatch.setattr(_MODULE, "_delete", lambda *args, **kwargs: ("", {}))
+
+    import asyncio
+    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000"))
+
+    output = capsys.readouterr().out
+    assert "# full markdown" in output
+    assert "<html>full</html>" in output
+    assert requested == [
+        ("http://127.0.0.1:8000/v2/pages/p1/source?format=md", {"X-Session-Id": "s1"}),
+        ("http://127.0.0.1:8000/v2/pages/p1/source?format=html", {"X-Session-Id": "s1"}),
+    ]
