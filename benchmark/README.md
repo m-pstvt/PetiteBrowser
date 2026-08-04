@@ -35,6 +35,18 @@ export NVIDIA_API_KEY='your-key'
 Only one key is needed. Using the same model and key makes the comparison more
 controlled; the script separates the two arms in its own log.
 
+To check the key and model independently before benchmarking:
+
+```bash
+.venv/bin/python benchmark/check_nim.py \
+  --model 'mistralai/mistral-medium-3.5-128b'
+```
+
+This first calls `GET /v1/models` to verify authentication, then makes a tiny
+chat completion. It never prints or saves the key. If a free endpoint is slow,
+increase both scripts' inference timeout with `--timeout 600` and
+`--request-timeout 600`, respectively.
+
 ## Interpreting results
 
 Token use is only useful when both answers are correct. Check both saved

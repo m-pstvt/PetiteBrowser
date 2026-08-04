@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import time
 from typing import Any, Callable
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -64,13 +65,18 @@ def http_request(
     except HTTPError as error:
         detail = error.read().decode(errors="replace").strip()
         raise RuntimeError(f"{method} {url} returned HTTP {error.code}: {detail}") from error
+    except (TimeoutError, socket.timeout) as error:
+        raise RuntimeError(f"{method} {url} timed out after {timeout}s") from error
+    except URLError as error:
+        raise RuntimeError(f"{method} {url} could not be reached: {error.reason}") from error
 
 
 class NimClient:
-    def __init__(self, *, api_key: str, model: str, base_url: str) -> None:
+    def __init__(self, *, api_key: str, model: str, base_url: str, timeout: int) -> None:
         self.api_key = api_key
         self.model = model
         self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
+        self.timeout = timeout
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
         raw, _ = http_request(
@@ -85,6 +91,7 @@ class NimClient:
                 "max_tokens": 800,
             },
             headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=self.timeout,
         )
         data = json.loads(raw)
         if not data.get("choices"):
@@ -273,6 +280,7 @@ def main() -> int:
     parser.add_argument("--model", required=True, help="NVIDIA NIM tool-capable model ID")
     parser.add_argument("--server", default="http://127.0.0.1:8000")
     parser.add_argument("--nim-base-url", default="https://integrate.api.nvidia.com/v1")
+    parser.add_argument("--request-timeout", type=int, default=300, help="NIM request timeout in seconds")
     parser.add_argument("--output", type=Path, default=ROOT / "benchmark/results.jsonl")
     parser.add_argument("--max-steps", type=int, default=12)
     args = parser.parse_args()
@@ -280,7 +288,12 @@ def main() -> int:
     key = os.environ.get("NVIDIA_API_KEY")
     if not key:
         parser.error("set NVIDIA_API_KEY in the environment")
-    client = NimClient(api_key=key, model=args.model, base_url=args.nim_base_url)
+    client = NimClient(
+        api_key=key,
+        model=args.model,
+        base_url=args.nim_base_url,
+        timeout=args.request_timeout,
+    )
     guide = (ROOT / "llm.md").read_text(encoding="utf-8")
 
     petite = PetiteTool(args.server, args.url)
