@@ -186,6 +186,44 @@ def test_v2_service_control_returns_disclosure_content():
     run(service.close_all())
 
 
+def test_v2_service_does_not_serve_whole_page_again_when_disclosure_scope_is_unknown():
+    class UnscopedBrowser(FakeV2Browser):
+        async def disclosure_text(self, selector):
+            return ""
+
+        async def expand_control(self, selector):
+            raise AssertionError("an unscoped disclosure must not be clicked")
+
+    service = V2SessionService(browser_factory=UnscopedBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    _, output = run(service.expand_control(session.id, session.page.id, "b1"))
+
+    assert output == "## Dimensions [b1]\n\n[unavailable: isolated disclosure content not found]\n"
+    assert session.revision == 1
+    run(service.close_all())
+
+
+def test_v2_service_deduplicates_controls_for_the_same_content_panel():
+    class DuplicateControlBrowser(FakeV2Browser):
+        async def sampled_accordion_controls(self):
+            base = {
+                "label": "Product details", "content_target": "product-panel",
+                "kind": "disclosure", "rect": [20, 100, 100, 20],
+            }
+            return [
+                {**base, "selector": "[data-control=panel]"},
+                {**base, "selector": "[data-control=read-more]"},
+            ]
+
+    service = V2SessionService(browser_factory=DuplicateControlBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    assert list(session.page.controls) == ["b1"]
+    assert session.page.controls["b1"]["label"] == "Product details"
+    run(service.close_all())
+
+
 def test_v2_text_search_returns_one_result_or_handle_choices():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

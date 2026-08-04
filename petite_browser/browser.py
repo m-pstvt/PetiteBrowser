@@ -681,25 +681,67 @@ class BrowserSession:
             raise RuntimeError("browser session is not open")
         return await self.page.eval_on_selector_all(
             "button, a[href], summary, [role=button], [aria-expanded], [aria-controls], [data-accordion-trigger], [data-testid*=accordion i], [data-test*=accordion i]",
-            """controls => controls.flatMap((control, index) => {
+            r"""controls => controls.flatMap((control, index) => {
+                const clean = value => (value || '').replace(/\s+/g, ' ').trim();
                 const box = control.getBoundingClientRect();
                 const heading = control.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > summary');
-                const label = (heading?.innerText || control.innerText || control.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+                const rawLabel = clean(heading?.innerText || control.innerText || control.getAttribute('aria-label') || '');
                 const expanded = control.getAttribute("aria-expanded");
                 const rawHref = control.getAttribute("href") || "";
                 const role = control.getAttribute("role") || "";
+                const interactive = control.matches('button, a, summary, input, [role="button"], [role="tab"], [aria-controls], [data-accordion-trigger]');
+                if (!interactive) return [];
                 const accordionTrigger = control.tagName === "SUMMARY" || control.hasAttribute("data-accordion-trigger") || /accordion/i.test(control.getAttribute("data-testid") || control.getAttribute("data-test") || "");
-                const kind = expanded !== null || accordionTrigger || /\s[+＋]$/.test(label) ? "disclosure" : (role === "tab" ? "tab" : "");
+                const kind = expanded !== null || accordionTrigger || /\s[+＋]$/.test(rawLabel) ? "disclosure" : (role === "tab" ? "tab" : "");
                 // Controls are cheap handles. Inspect rendered controls across
                 // the document, not just the initial viewport, so a collapsed
                 // details panel remains queryable when its heading is deferred.
-                if (!kind || !label || !box.width || !box.height || getComputedStyle(control).display === "none" || getComputedStyle(control).visibility === "hidden") return [];
+                if (!kind || !rawLabel || !box.width || !box.height || getComputedStyle(control).display === "none" || getComputedStyle(control).visibility === "hidden") return [];
+                const controlledId = control.getAttribute('aria-controls');
+                const controlled = controlledId ? document.getElementById(controlledId) : null;
+                const details = control.closest('details');
+                const readMore = /^(?:read|show) more$/i.test(rawLabel);
+                const adjacentCandidates = readMore
+                    ? [control.previousElementSibling, control.nextElementSibling, control.parentElement?.previousElementSibling, control.parentElement?.nextElementSibling]
+                    : [control.nextElementSibling, control.previousElementSibling, control.parentElement?.nextElementSibling, control.parentElement?.previousElementSibling];
+                const adjacent = adjacentCandidates.find(node => node && !node.matches('button, a, summary, input, select')) || null;
+                const component = control.closest('details, [data-accordion], [data-collapsible], [class*="accordion" i], [class*="collaps" i]');
+                const componentRegion = component?.querySelector(':scope > [role="region"], :scope > [data-panel], :scope > [class*="content" i]') || null;
+                let content = controlled || details || componentRegion;
+                if (!content && adjacent && !adjacent.matches('button, a, summary, input, select')) content = adjacent;
+
+                const generic = /^(?:show|hide|more|less|read more|show more|show less|toggle|expand|collapse)$/i.test(rawLabel.replace(/\s[+＋]$/, ''));
+                const ariaLabel = clean(control.getAttribute('aria-label') || '');
+                const actionLabel = ariaLabel.match(/^(?:show|hide|toggle|expand|collapse)\s+(.+?)(?:\s+subsections?)?(?::\s*(?:show|hide))?$/i)?.[1] || '';
+                const localRoot = content || component || control.parentElement;
+                const localHeading = localRoot?.querySelector?.('h1, h2, h3, h4, h5, h6, [role="heading"]');
+                let inferred = clean(actionLabel || localHeading?.innerText || '');
+                if (generic && !inferred) {
+                    const headings = [...document.querySelectorAll('main h1, main h2, main h3, main h4, main h5, main h6, article h1, article h2, article h3, article h4, article h5, article h6')]
+                        .map(node => ({node, rect: node.getBoundingClientRect(), size: parseFloat(getComputedStyle(node).fontSize) || 0}))
+                        .filter(item => item.rect.width && item.rect.height && item.rect.top <= box.bottom && box.top - item.rect.bottom < 500);
+                    headings.sort((left, right) => {
+                        const leftDistance = Math.max(0, box.top - left.rect.bottom);
+                        const rightDistance = Math.max(0, box.top - right.rect.bottom);
+                        return leftDistance - rightDistance || right.size - left.size;
+                    });
+                    inferred = clean(headings[0]?.node.innerText || '');
+                }
+                const label = clean((generic ? inferred : rawLabel).replace(/\s[+＋]$/, ''));
+                if (!label || (generic && /^(?:show|hide|more|less|toggle|expand|collapse)$/i.test(label))) return [];
                 const key = `pb-control-${index}`;
-                const landmark = control.closest("footer, [role=contentinfo]") ? "footer" : (control.closest("nav, header, [role=navigation]") ? "nav" : "");
+                const landmark = control.closest('footer, [role="contentinfo"]') ? 'footer'
+                    : (control.closest('nav, header, aside, [role="navigation"], [role="complementary"], .vector-toc, .navbox, .sidebar') ? 'nav' : '');
                 control.setAttribute("data-petite-browser-control", key);
+                let contentKey = '';
+                if (content && !content.matches('body, main, article, [role="main"]')) {
+                    contentKey = content.getAttribute('data-petite-browser-content') || `${key}-content`;
+                    content.setAttribute('data-petite-browser-content', contentKey);
+                    control.setAttribute('data-petite-browser-content-target', contentKey);
+                }
                 const inContent = !!control.closest('main, article, [role="main"]');
                 const filterContext = !!control.closest('[data-testid*="filter" i], [data-test*="filter" i], [class*="filter" i], [id*="filter" i], [aria-label*="filter" i]');
-                return [{label: label.replace(/\s[+＋]$/, "").trim(), selector: `[data-petite-browser-control="${key}"]`, expanded: expanded || "false", landmark, in_content: inContent, filter_context: filterContext, href: control.href || "", raw_href: rawHref, kind, rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)]}];
+                return [{label, raw_label: rawLabel, selector: `[data-petite-browser-control="${key}"]`, content_target: contentKey, expanded: expanded || "false", landmark, in_content: inContent, filter_context: filterContext, href: control.href || "", raw_href: rawHref, kind, rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)]}];
             })""",
         )
 
@@ -727,16 +769,35 @@ class BrowserSession:
             await self.page.wait_for_timeout(150)
         try:
             return await control.evaluate(r"""element => {
-                const contentId = element.getAttribute("aria-controls");
-                const content = contentId ? document.getElementById(contentId) : null;
-                const region = content || element.parentElement?.parentElement?.querySelector('[role=region]');
+                const targetKey = element.getAttribute('data-petite-browser-content-target');
+                const contentId = element.getAttribute('aria-controls');
+                const region = targetKey
+                    ? document.querySelector(`[data-petite-browser-content="${CSS.escape(targetKey)}"]`)
+                    : (contentId ? document.getElementById(contentId) : null);
                 if (!region) return "";
                 const definitions = [...region.querySelectorAll("dt")].map(term => {
-                    const value = term.parentElement?.querySelector("dd")?.innerText?.trim();
-                    return value ? `**${term.innerText.trim()}:** ${value}` : "";
+                    const value = term.parentElement?.querySelector("dd")?.textContent?.trim();
+                    return value ? `**${term.textContent.trim()}:** ${value}` : "";
                 }).filter(Boolean);
                 if (definitions.length) return definitions.join("\n\n");
-                return region.innerText.replace(/\s+\n/g, "\n").trim();
+                const factRows = [...region.querySelectorAll('div')].map(row => {
+                    const label = row.querySelector(':scope > b, :scope > strong');
+                    if (!label) return '';
+                    const values = [...row.children]
+                        .filter(child => child !== label)
+                        .map(child => (child.innerText || child.textContent || '').replace(/\s+/g, ' ').trim())
+                        .filter(Boolean);
+                    return values.length ? `**${label.textContent.trim()}:** ${values.join(' ')}` : '';
+                }).filter(Boolean);
+                if (factRows.length >= 2) return factRows.join("\n\n");
+                const controlLabels = new Set([...region.querySelectorAll('[data-petite-browser-control]')]
+                    .flatMap(item => [item.innerText, item.getAttribute('aria-label')])
+                    .map(value => (value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase())
+                    .filter(Boolean));
+                return (region.innerText || '').split(/\n+/)
+                    .map(line => line.replace(/\s+/g, ' ').trim())
+                    .filter(line => line && !controlLabels.has(line.toLocaleLowerCase()))
+                    .join("\n\n");
             }""")
         finally:
             if not was_expanded:

@@ -75,10 +75,16 @@ class V2SessionService:
         title = await browser.title()
         links = await browser.visible_links()
         controls: dict[str, dict[str, Any]] = {}
+        seen_control_targets: set[str] = set()
         for control in await browser.sampled_accordion_controls():
             if (not control.get("in_content", True) or control.get("filter_context") or control.get("landmark") in {"nav", "footer"}
                     or control.get("href") or control.get("raw_href")):
                 continue
+            target = control.get("content_target") or ""
+            if target and target in seen_control_targets:
+                continue
+            if target:
+                seen_control_targets.add(target)
             control_id = f"b{len(controls) + 1}"
             controls[control_id] = {
                 "id": control_id,
@@ -780,10 +786,7 @@ class V2SessionService:
         text = await session.browser.disclosure_text(control["selector"])
         if text:
             return session, f"## {control['label']} [{control_id}]\n\n{text}\n"
-        await session.browser.expand_control(control["selector"])
-        session.revision += 1
-        session.page = await self._render(session, session.page.url)
-        return session, self._markdown(session)
+        return session, f"## {control['label']} [{control_id}]\n\n[unavailable: isolated disclosure content not found]\n"
 
     async def form_detail(self, session_id: str, page_id: str, form_id: str) -> str:
         session = await self.get(session_id, page_id)
