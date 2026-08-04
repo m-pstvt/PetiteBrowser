@@ -291,3 +291,55 @@ and page category only for reporting—not for choosing extraction rules. Record
 
 Fix extraction only when the evidence tree or projection is responsible. Do not
 add a site-specific heuristic to compensate for an agent reasoning failure.
+
+### Crawl4AI differential coverage tests
+
+Use Crawl4AI raw Markdown as an independent coverage oracle for the same
+rendered DOM snapshot. Do not compare against `fit_markdown`, because its
+pruning filter can remove valid evidence, and do not use whole-document edit
+distance, because menu suppression and Markdown formatting would dominate the
+score.
+
+Test procedure:
+
+1. Capture one post-interaction Playwright HTML snapshot.
+2. Feed that exact snapshot to both Petite extraction and Crawl4AI conversion;
+   neither side may navigate independently.
+3. Convert Crawl4AI raw Markdown into semantic reference atoms: headings,
+   paragraphs, list items, table rows, and link labels.
+4. Normalize both sets by decoding entities, folding whitespace, removing
+   Markdown syntax, separating URLs from anchor text, and case-folding for
+   comparison while retaining the originals for diagnostics.
+5. For every reference content atom, find the best compatible Petite atom using
+   normalized Levenshtein similarity. Match like kinds where possible and do
+   not allow one Petite atom to satisfy unrelated reference atoms repeatedly.
+6. Require at least `0.90` similarity for an atom to count as faithfully
+   recovered. Report unmatched and partially matched atoms verbatim.
+
+Primary metric:
+
+```text
+content_recall = matched reference content atoms / reference content atoms
+```
+
+The initial target is at least 90 percent content recall per page and across the
+fixture corpus. Weight factual tables, paragraphs, headings, and card content
+more heavily than navigation or footer atoms, but always publish both weighted
+and unweighted results.
+
+Track separate metrics so a high recall score cannot conceal an unusable map:
+
+- `boilerplate_precision`: proportion of initially emitted atoms that are
+  useful content rather than chrome
+- `text_fidelity`: mean and minimum similarity of matched atoms
+- `reading_order`: preservation of relative order for matched sibling blocks
+- `ownership`: whether facts, prices, links, and controls remain under the same
+  semantic parent
+- `link_fidelity`: anchor-label and resolved-target agreement
+- `deferred_recall`: content omitted initially but available through a valid
+  handle or focus query
+
+Crawl4AI is a differential oracle, not ground truth. A mismatch is acceptable
+when Petite intentionally suppresses boilerplate, combines adjacent paragraphs,
+or represents a structure more accurately. Keep an explicit allowlist of such
+reviewed differences with a reason; never lower the global threshold silently.
