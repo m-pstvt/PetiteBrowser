@@ -756,6 +756,52 @@ def test_v2_projection_keeps_distinct_repeat_families_under_one_parent():
     run(service.close_all())
 
 
+def test_v2_projection_promotes_linked_cards_inside_repeated_layout_rows():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    rows = []
+    item_number = 0
+    for row_number in range(6):
+        cards = []
+        for column in range(4):
+            item_number += 1
+            link_id = f"l{item_number}"
+            title = f"Artwork {item_number}"
+            session.page.links[link_id] = f"https://example.test/art/{item_number}"
+            session.page.link_labels[link_id] = title
+            x, y = column * 190, row_number * 240
+            cards.append({
+                "tag": "group", "sourceTag": "div", "label": "", "text": "",
+                "state": "visible", "rect": [x, y, 180, 220], "children": [
+                    {"tag": "img", "sourceTag": "img", "label": f"{title}, visual art",
+                     "link_id": link_id, "state": "visible", "rect": [x, y, 180, 180], "children": []},
+                    {"tag": "a", "sourceTag": "a", "label": "", "text": title,
+                     "link_id": link_id, "state": "visible", "rect": [x, y + 185, 180, 25], "children": []},
+                ],
+            })
+        rows.append({
+            "tag": "group", "sourceTag": "div", "label": "", "text": "",
+            "state": "visible", "rect": [0, row_number * 240, 760, 220],
+            "repeat": {"items": 4, "indexes": [0, 1, 2, 3], "core": ["image", "text"], "kind": "content"},
+            "children": cards,
+        })
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 800, 1500],
+        "repeat": {"items": 6, "indexes": [0, 1, 2, 3, 4, 5], "core": ["text"], "kind": "link_strip"},
+        "children": rows,
+    }
+
+    output = service._markdown(session)
+
+    assert "Repeated items [block; items:24; fields:image,text]" in output
+    assert "Repeated links [strip; items:6" not in output
+    assert "Artwork 1" in output and "[l1]" in output
+    assert "Artwork 24" in output and "[l24]" in output
+    assert "Artwork 1 · Artwork 2" not in output
+    run(service.close_all())
+
+
 def test_v2_page_phrase_index_factors_repetition_across_unrelated_blocks():
     source = """# Offers
 

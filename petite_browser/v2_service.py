@@ -999,6 +999,85 @@ class V2SessionService:
             tag = node.get("sourceTag") or node.get("tag") or ""
             return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in node.get("children", []))
 
+        def direct_repeat_members(node: dict[str, Any], repeat: dict[str, Any]) -> list[dict[str, Any]]:
+            children = node.get("children", [])
+            indexes = repeat.get("indexes", list(range(len(children))))
+            return [children[index] for index in indexes if 0 <= index < len(children)]
+
+        def nested_linked_items(node: dict[str, Any], depth: int = 0) -> list[dict[str, Any]]:
+            if depth > 3:
+                return []
+            raw_repeats = node.get("repeats")
+            if not isinstance(raw_repeats, list):
+                raw_repeats = [node["repeat"]] if node.get("repeat") else []
+            choices: list[list[dict[str, Any]]] = []
+            for repeat in raw_repeats:
+                members = direct_repeat_members(node, repeat)
+                links = [primary_link_id(member) for member in members]
+                if (len(members) >= 3 and sum(bool(link) for link in links) / len(members) >= 0.75
+                        and len({link for link in links if link}) >= max(2, round(len(members) * 0.65))):
+                    choices.append(members)
+
+            children = node.get("children", [])
+            links = [primary_link_id(child) for child in children]
+            if (len(children) >= 3 and sum(bool(link) for link in links) / len(children) >= 0.75
+                    and len({link for link in links if link}) >= max(2, round(len(children) * 0.65))):
+                choices.append(children)
+            for child in children:
+                nested = nested_linked_items(child, depth + 1)
+                if nested:
+                    choices.append(nested)
+            return max(choices, key=len, default=[])
+
+        def member_features(node: dict[str, Any]) -> set[str]:
+            features: set[str] = set()
+            values = local_values(node)
+            if values:
+                features.add("text")
+            if any(re.search(r"[$£€]\s?\d", value) for value in values):
+                features.add("price")
+
+            def visit(current: dict[str, Any]) -> None:
+                tag = current.get("sourceTag") or current.get("tag") or ""
+                if tag == "img":
+                    features.add("image")
+                if re.fullmatch(r"h[1-6]", tag):
+                    features.add("heading")
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(node)
+            return features
+
+        def promote_nested_items(repeat: dict[str, Any], members: list[dict[str, Any]]) -> dict[str, Any]:
+            rows = [nested_linked_items(member) for member in members]
+            populated = [row for row in rows if len(row) >= 3]
+            if len(members) < 3 or len(populated) / len(members) < 0.75:
+                return repeat
+            flattened = [item for row in rows for item in row]
+            links = [primary_link_id(item) for item in flattened]
+            if (len(flattened) <= len(members)
+                    or sum(bool(link) for link in links) / len(flattened) < 0.75
+                    or len({link for link in links if link}) < round(len(flattened) * 0.65)):
+                return repeat
+            feature_counts: dict[str, int] = {}
+            for item in flattened:
+                for feature in member_features(item):
+                    feature_counts[feature] = feature_counts.get(feature, 0) + 1
+            core = [
+                feature for feature in ("image", "heading", "text", "price")
+                if feature_counts.get(feature, 0) / len(flattened) >= 0.75
+            ]
+            promoted = dict(repeat)
+            promoted.update({
+                "items": len(flattened),
+                "core": core or ["text"],
+                "kind": "content" if {"image", "heading", "price"} & set(core) else "link_strip",
+                "_members": flattened,
+                "_promoted_from_rows": len(populated),
+            })
+            return promoted
+
         def usable_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
             browser_repeats = node.get("repeats")
             if not isinstance(browser_repeats, list):
@@ -1012,20 +1091,21 @@ class V2SessionService:
                     continue
                 indexes = candidate.get("indexes", list(range(len(children))))
                 members = [children[index] for index in indexes if 0 <= index < len(children)]
+                repeat = promote_nested_items(dict(candidate), members)
+                semantic_members = repeat.get("_members", members)
                 if (("indexes" in candidate and len(members) < 3)
-                        or any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members)):
+                        or any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in semantic_members)):
                     continue
-                core = set(candidate.get("core", []))
-                linked_members = sum(bool(primary_link_id(member)) for member in members)
-                link_strip = candidate.get("kind") == "link_strip" or (
-                    len(members) >= 3
-                    and linked_members / max(1, len(members)) >= 0.75
+                core = set(repeat.get("core", []))
+                linked_members = sum(bool(primary_link_id(member)) for member in semantic_members)
+                link_strip = repeat.get("kind") == "link_strip" or (
+                    len(semantic_members) >= 3
+                    and linked_members / max(1, len(semantic_members)) >= 0.75
                     and not {"image", "price", "long_text"} & core
                 )
                 pattern_repeat = candidate in fallback_repeats.get(id(node), [])
                 if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core and not link_strip:
                     continue
-                repeat = dict(candidate)
                 if link_strip:
                     repeat["kind"] = "link_strip"
                 accepted.append(repeat)
@@ -1115,7 +1195,9 @@ class V2SessionService:
             lines.append(f"{'  ' * depth}- {descriptor}; items:{repeat['items']}; fields:{core}]")
             children = node.get("children", [])
             member_indexes = repeat.get("indexes", list(range(len(children))))
-            members = [children[index] for index in member_indexes if 0 <= index < len(children)]
+            members = repeat.get("_members") or [
+                children[index] for index in member_indexes if 0 <= index < len(children)
+            ]
             member_values = [local_values(member) for member in members]
             common_values: set[str] = set.intersection(
                 *({comparable(value) for value in values if value} for values in member_values)
@@ -1130,10 +1212,7 @@ class V2SessionService:
             limit = min(50, repeat["items"]) if kind == "link_strip" else 100 if primary else max_items
             detailed_visible = 0
             emitted_items = 0
-            for child_index in member_indexes[:limit]:
-                if child_index >= len(children):
-                    continue
-                child = children[child_index]
+            for child in members[:limit]:
                 detailed = kind == "link_strip" or not primary or (
                     child.get("state", "visible") == "visible" and detailed_visible < max_items
                 )

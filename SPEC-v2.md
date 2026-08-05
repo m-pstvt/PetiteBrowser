@@ -120,6 +120,10 @@ than blindly trusting DOM order. Exact pixel ordering is not an API contract.
   emit each local run independently (for example, a horizontal category strip
   followed by an artwork grid); detecting one family must not replace or
   flatten the parent's other children.
+- Prefer the deepest stable semantic item over a repeated layout wrapper. When
+  repeated rows each contain several similarly structured children with mostly
+  distinct destination links, flatten the rows and expose those linked cards
+  as the repeating items. Grid rows and carousel tracks are layout, not items.
 - Extract repeated cards as `item` atoms before extracting their descendants.
   Associate price, rating, availability, description, and actions with the
   nearest containing item.
