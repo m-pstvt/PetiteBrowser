@@ -666,10 +666,13 @@ class V2SessionService:
         state = node.get("state", "unknown")
         rect = node.get("rect") or [0, 0, 0, 0]
         line = f"{'  ' * depth}- `{tag}`{role} [{state}; x:{rect[0]}, y:{rect[1]}, w:{rect[2]}, h:{rect[3]}]"
-        if repeat := node.get("repeat"):
+        repeats = node.get("repeats") or ([node["repeat"]] if node.get("repeat") else [])
+        for repeat_index, repeat in enumerate(repeats, start=1):
             core = ",".join(repeat.get("core", [])) or "content"
             optional = f"; optional:{','.join(repeat['optional'])}" if repeat.get("optional") else ""
-            line += f" [repeating:items:{repeat.get('items', 0)}; core:{core}{optional}]"
+            family = "" if repeat_index == 1 else f"-{repeat_index}"
+            kind = f"; kind:{repeat['kind']}" if repeat.get("kind") else ""
+            line += f" [repeating{family}:items:{repeat.get('items', 0)}; core:{core}{optional}{kind}]"
         if label:
             line += f" {label[:240]}"
         lines = [line]
@@ -735,16 +738,14 @@ class V2SessionService:
         # The browser-side sibling bucket is deliberately cheap. Promote a
         # strong Python subtree pattern when a complex result card has too many
         # optional fields for that first pass (notably Amazon search results).
-        fallback_repeats: dict[int, dict[str, Any]] = {}
+        fallback_repeats: dict[int, list[dict[str, Any]]] = {}
         for pattern in find_repeated_patterns(tree):
             if pattern["items"] < 5 or pattern["confidence"] < 0.70:
                 continue
             if not {"heading", "long_text", "price"} & set(pattern["core"]):
                 continue
             parent_id = pattern["parent_id"]
-            previous = fallback_repeats.get(parent_id)
-            if previous is None or (pattern["items"], pattern["confidence"]) > (previous["items"], previous["confidence"]):
-                fallback_repeats[parent_id] = pattern
+            fallback_repeats.setdefault(parent_id, []).append(pattern)
 
         def compact(value: str) -> str:
             value = " ".join((value or "").split())
@@ -998,29 +999,52 @@ class V2SessionService:
             tag = node.get("sourceTag") or node.get("tag") or ""
             return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in node.get("children", []))
 
-        def usable_repeat(node: dict[str, Any]) -> dict[str, Any] | None:
-            pattern_repeat = fallback_repeats.get(id(node))
-            repeat = node.get("repeat") or pattern_repeat
-            if not repeat or repeat.get("items", 0) < 3:
-                return None
+        def usable_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
+            browser_repeats = node.get("repeats")
+            if not isinstance(browser_repeats, list):
+                browser_repeats = [node["repeat"]] if node.get("repeat") else []
+            candidates = browser_repeats or fallback_repeats.get(id(node), [])
+            accepted: list[dict[str, Any]] = []
             children = node.get("children", [])
-            indexes = repeat.get("indexes", list(range(len(children))))
-            members = [children[index] for index in indexes if index < len(children)]
-            if ("indexes" in repeat and len(members) < 3) or any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members):
-                return None
             source_tag = node.get("sourceTag") or node.get("tag")
-            core = set(repeat.get("core", []))
-            if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core:
-                return None
-            return repeat
+            for candidate in candidates:
+                if not candidate or candidate.get("items", 0) < 3:
+                    continue
+                indexes = candidate.get("indexes", list(range(len(children))))
+                members = [children[index] for index in indexes if 0 <= index < len(children)]
+                if (("indexes" in candidate and len(members) < 3)
+                        or any(heading_count(member) >= 2 or len(local_values(member)) > 40 for member in members)):
+                    continue
+                core = set(candidate.get("core", []))
+                linked_members = sum(bool(primary_link_id(member)) for member in members)
+                link_strip = candidate.get("kind") == "link_strip" or (
+                    len(members) >= 3
+                    and linked_members / max(1, len(members)) >= 0.75
+                    and not {"image", "price", "long_text"} & core
+                )
+                pattern_repeat = candidate in fallback_repeats.get(id(node), [])
+                if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core and not link_strip:
+                    continue
+                repeat = dict(candidate)
+                if link_strip:
+                    repeat["kind"] = "link_strip"
+                accepted.append(repeat)
+            return accepted
+
+        def repeat_key(repeat: dict[str, Any]) -> tuple[tuple[int, ...], str, int]:
+            return (
+                tuple(repeat.get("indexes", [])),
+                str(repeat.get("kind", "")),
+                int(repeat.get("items", 0)),
+            )
 
         primary_repeat_node: dict[str, Any] | None = None
+        primary_repeat_value_key: tuple[tuple[int, ...], str, int] | None = None
         primary_repeat_score = float("-inf")
 
         def select_primary_repeat(node: dict[str, Any]) -> None:
-            nonlocal primary_repeat_node, primary_repeat_score
-            repeat = usable_repeat(node)
-            if repeat:
+            nonlocal primary_repeat_node, primary_repeat_value_key, primary_repeat_score
+            for repeat in usable_repeats(node):
                 core = set(repeat.get("core", []))
                 rect = (list(node.get("rect") or []) + [0, 0, 0, 0])[:4]
                 width_ratio = rect[2] / max(1, root_width)
@@ -1028,7 +1052,9 @@ class V2SessionService:
                 count = min(100, repeat.get("items", 0))
                 score = richness + min(20, count) * 2 + count * 0.1 + width_ratio * 20 - max(0, rect[1]) * 0.001
                 if score > primary_repeat_score:
-                    primary_repeat_node, primary_repeat_score = node, score
+                    primary_repeat_node = node
+                    primary_repeat_value_key = repeat_key(repeat)
+                    primary_repeat_score = score
             for child in node.get("children", []):
                 select_primary_repeat(child)
 
@@ -1082,9 +1108,82 @@ class V2SessionService:
         def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
             lines.append(f"{'  ' * depth}- {compact(control['label'])} [{control_id}]")
 
+        def emit_repeat(node: dict[str, Any], repeat: dict[str, Any], depth: int) -> None:
+            kind = repeat.get("kind")
+            core = ",".join(repeat.get("core", [])) or "text"
+            descriptor = "Repeated links [strip" if kind == "link_strip" else "Repeated items [block"
+            lines.append(f"{'  ' * depth}- {descriptor}; items:{repeat['items']}; fields:{core}]")
+            children = node.get("children", [])
+            member_indexes = repeat.get("indexes", list(range(len(children))))
+            members = [children[index] for index in member_indexes if 0 <= index < len(children)]
+            member_values = [local_values(member) for member in members]
+            common_values: set[str] = set.intersection(
+                *({comparable(value) for value in values if value} for values in member_values)
+            ) if member_values else set()
+            shared = [
+                value for value in member_values[0]
+                if comparable(value) in common_values and not repeated_template_noise(value)
+            ] if member_values else []
+            if shared:
+                lines.append(f"{'  ' * (depth + 1)}- Shared: {' · '.join(compact(value) for value in shared)}")
+            primary = node is primary_repeat_node and repeat_key(repeat) == primary_repeat_value_key
+            limit = min(50, repeat["items"]) if kind == "link_strip" else 100 if primary else max_items
+            detailed_visible = 0
+            emitted_items = 0
+            for child_index in member_indexes[:limit]:
+                if child_index >= len(children):
+                    continue
+                child = children[child_index]
+                detailed = kind == "link_strip" or not primary or (
+                    child.get("state", "visible") == "visible" and detailed_visible < max_items
+                )
+                if detailed:
+                    values = [
+                        compact(value) for value in local_values(child)
+                        if comparable(value) not in common_values
+                    ]
+                    detailed_visible += int(primary)
+                else:
+                    title = item_title(child)
+                    values = [compact(title)] if title else []
+                link = primary_link_id(child)
+                if not values and link:
+                    title = item_title(child)
+                    values = [compact(title)] if title else []
+                media_values = image_tokens(child, [*values, *shared])[:3] if detailed else []
+                if values or media_values:
+                    if link and link in session.introduced_links:
+                        known = comparable(session.page.link_labels.get(link, ""))
+                        values = [value for value in values if comparable(value) != known] or values
+                    suffix = link_suffix(link)
+                    contextual_ids = contextual_route_links(child, link)
+                    contextual_labels = {comparable(route_labels.get(link_id, "")) for link_id in contextual_ids}
+                    values = [value for value in values if comparable(value) not in contextual_labels]
+                    context_links = [
+                        display_link(link_id, route_labels.get(link_id, link_id))
+                        for link_id in contextual_ids
+                    ]
+                    lines.append(
+                        f"{'  ' * (depth + 1)}- "
+                        f"{' · '.join([*values, *media_values, *context_links])}{suffix}"
+                    )
+                    emitted_items += 1
+            remaining = repeat["items"] - min(repeat["items"], emitted_items)
+            if remaining:
+                lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
+
         def emit_children(node: dict[str, Any], depth: int) -> None:
+            repeats = usable_repeats(node)
+            repeat_for_child: dict[int, dict[str, Any]] = {}
+            children = node.get("children", [])
+            for repeat in repeats:
+                indexes = repeat.get("indexes", list(range(len(children))))
+                for child_index in indexes:
+                    if 0 <= child_index < len(children):
+                        repeat_for_child.setdefault(id(children[child_index]), repeat)
+            emitted_repeats: set[tuple[tuple[int, ...], str, int]] = set()
             events: list[tuple[tuple[int, int], int, int, Any]] = []
-            for index, child in enumerate(node.get("children", [])):
+            for index, child in enumerate(children):
                 events.append((event_position(child), 0, index, child))
             for index, (control_id, control) in enumerate(control_owners.get(id(node), [])):
                 events.append((event_position(control), 1, index, (control_id, control)))
@@ -1093,12 +1192,22 @@ class V2SessionService:
             while index < len(ordered):
                 _, kind, _, value = ordered[index]
                 source_tag = (value.get("sourceTag") or value.get("tag")) if not kind else ""
+                repeat = repeat_for_child.get(id(value)) if not kind else None
+                if repeat:
+                    key = repeat_key(repeat)
+                    if key not in emitted_repeats:
+                        emit_repeat(node, repeat, depth)
+                        emitted_repeats.add(key)
+                    index += 1
+                    continue
                 if not kind and source_tag == "p" and value.get("state", "visible") == "visible":
                     merged: list[str] = []
                     while index < len(ordered):
                         _, next_kind, _, next_value = ordered[index]
                         next_tag = (next_value.get("sourceTag") or next_value.get("tag")) if not next_kind else ""
-                        if next_kind or next_tag != "p" or next_value.get("state", "visible") != "visible":
+                        if (next_kind or next_tag != "p"
+                                or next_value.get("state", "visible") != "visible"
+                                or id(next_value) in repeat_for_child):
                             break
                         text = paragraph_value(next_value)
                         if text and (not merged or len(" ".join(merged + [text]).split()) <= 150):
@@ -1111,7 +1220,7 @@ class V2SessionService:
                         continue
                 if kind:
                     control_id, control = value
-                    emit_control(control_id, control, depth)
+                    emit_control(control_id, control, depth + int(bool(repeats)))
                 else:
                     emit(value, depth)
                 index += 1
@@ -1146,59 +1255,15 @@ class V2SessionService:
                     emit_control(control_id, control, depth + 1)
                 return
             source_tag = node.get("sourceTag") or node.get("tag")
-            repeat = usable_repeat(node)
-            if repeat:
-                core = ",".join(repeat.get("core", [])) or "text"
-                lines.append(f"{'  ' * depth}- Repeated items [block; items:{repeat['items']}; fields:{core}]")
-                children = node.get("children", [])
-                member_indexes = repeat.get("indexes", list(range(len(node.get("children", [])))))
-                members = [children[index] for index in member_indexes if index < len(children)]
-                member_values = [local_values(member) for member in members]
-                common_values: set[str] = set.intersection(
-                    *({comparable(value) for value in values if value} for values in member_values)
-                ) if member_values else set()
-                shared = [value for value in member_values[0]
-                          if comparable(value) in common_values and not repeated_template_noise(value)] if member_values else []
-                if shared:
-                    lines.append(f"{'  ' * (depth + 1)}- Shared: {' · '.join(compact(value) for value in shared)}")
-                primary = node is primary_repeat_node
-                limit = 100 if primary else max_items
-                detailed_visible = 0
-                emitted_items = 0
-                for child_index in member_indexes[:limit]:
-                    if child_index >= len(children):
-                        continue
-                    child = children[child_index]
-                    detailed = not primary or (child.get("state", "visible") == "visible" and detailed_visible < max_items)
-                    if detailed:
-                        values = [compact(value) for value in local_values(child)
-                                  if comparable(value) not in common_values]
-                        detailed_visible += int(primary)
-                    else:
-                        title = item_title(child)
-                        values = [compact(title)] if title else []
-                    link = primary_link_id(child)
-                    if not values and link:
-                        title = item_title(child)
-                        values = [compact(title)] if title else []
-                    media_values = image_tokens(child, [*values, *shared])[:3] if detailed else []
-                    if values or media_values:
-                        if link and link in session.introduced_links:
-                            known = comparable(session.page.link_labels.get(link, ""))
-                            values = [value for value in values if comparable(value) != known] or values
-                        suffix = link_suffix(link)
-                        contextual_ids = contextual_route_links(child, link)
-                        contextual_labels = {comparable(route_labels.get(link_id, "")) for link_id in contextual_ids}
-                        values = [value for value in values if comparable(value) not in contextual_labels]
-                        context_links = [display_link(link_id, route_labels.get(link_id, link_id))
-                                         for link_id in contextual_ids]
-                        lines.append(f"{'  ' * (depth + 1)}- {' · '.join([*values, *media_values, *context_links])}{suffix}")
-                        emitted_items += 1
-                remaining = repeat["items"] - min(repeat["items"], emitted_items)
-                if remaining:
-                    lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
-                for control_id, control in control_owners.get(id(node), []):
-                    emit_control(control_id, control, depth + 1)
+            # Repeat metadata describes this node's own children. Project
+            # those families in place while retaining any unmatched siblings,
+            # rather than allowing generic wrapper logic to flatten them.
+            if usable_repeats(node):
+                value = semantic_value(node.get("label") or node.get("text") or "")
+                if value:
+                    lines.append(f"{'  ' * depth}- {compact(value)}")
+                    depth += 1
+                emit_children(node, depth)
                 return
             value = semantic_value(node.get("label") or node.get("text") or "")
             if citation_fragment(value):

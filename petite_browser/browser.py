@@ -448,6 +448,14 @@ class BrowserSession:
             const atomicTextTags = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'figcaption', 'dt', 'dd', 'th', 'td']);
             const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, nav, footer, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const componentOf = element => {
+                const stateClass = /^(?:active|current|selected|visible|hidden|open|closed|disabled|enabled|focus|hover|loaded|loading|swiper-slide-(?:active|next|prev|visible|fully-visible)|slick-(?:active|current))$/i;
+                const classes = [...element.classList].filter(value => value && !stateClass.test(value)).slice(0, 12);
+                const data = [...element.attributes].map(attribute => attribute.name)
+                    .filter(name => name.startsWith('data-') && !/^data-(?:reactroot|reactid)$/i.test(name)).slice(0, 8);
+                const style = getComputedStyle(element);
+                return {classes, data, role: element.getAttribute('role') || '', layout: style.display || ''};
+            };
             let visited = 0;
             const stateOf = element => {
                 const style = getComputedStyle(element);
@@ -491,9 +499,17 @@ class BrowserSession:
                 const contentText = atomicTextTags.has(tag) ? clean(element.innerText).slice(0, 12000) : '';
                 const semantic = semanticTags.has(tag) || tag === 'a' || !!element.getAttribute('role');
                 if (!semantic && !directText && !label && children.length === 0) return null;
+                const component = componentOf(element);
                 // Wrapper elements with a single surviving child add no visual
-                // information, so collapse them to keep the diagnostic concise.
-                if (!semantic && !directText && !label && children.length === 1) return children[0];
+                // information. Carry their component signature into the child
+                // before collapsing so repeated React/CSS component identity
+                // remains available to the local bucket detector.
+                if (!semantic && !directText && !label && children.length === 1) {
+                    const child = children[0];
+                    const signature = [tag, ...component.classes, ...component.data, component.role].filter(Boolean).join('.');
+                    if (signature) child.componentAncestors = [signature, ...(child.componentAncestors || [])].slice(0, 4);
+                    return child;
+                }
                 // DOM sibling order can differ from the rendered grid/flex
                 // order. Keep ownership from the DOM, but order siblings by
                 // their document-space position for all downstream consumers.
@@ -517,6 +533,7 @@ class BrowserSession:
                     // the anchor wrapper during geometry simplification.
                     href,
                     mediaSource,
+                    component,
                     state,
                     rect: [Math.round(box.x + scrollX), Math.round(box.y + scrollY), Math.round(box.width), Math.round(box.height)],
                     children,
@@ -524,8 +541,12 @@ class BrowserSession:
             };
             const featureProfile = node => {
                 const features = new Set();
+                let links = 0;
+                const structure = [];
                 const visit = current => {
                     const value = `${current.label || ''} ${current.text || ''}`.trim();
+                    if (current.href) links += 1;
+                    if (structure.length < 24) structure.push(current.sourceTag || current.tag || 'group');
                     if (current.tag === 'img' || current.sourceTag === 'img') features.add('image');
                     if (/^h[1-6]$/.test(current.sourceTag || current.tag)) features.add('heading');
                     if (value) {
@@ -537,20 +558,33 @@ class BrowserSession:
                 };
                 visit(node);
                 const [,, width, height] = node.rect;
-                return {features, tag: node.sourceTag || node.tag, width, height};
+                const component = node.component || {};
+                return {features, tag: node.sourceTag || node.tag, width, height, links, structure,
+                    classes: new Set(component.classes || []), data: new Set(component.data || []),
+                    ancestors: new Set(node.componentAncestors || []), role: component.role || ''};
+            };
+            const jaccard = (left, right) => {
+                const union = new Set([...left, ...right]);
+                if (!union.size) return 0;
+                return [...left].filter(value => right.has(value)).length / union.size;
             };
             const similarity = (left, right) => {
                 const union = new Set([...left.features, ...right.features]);
                 const shared = [...left.features].filter(feature => right.features.has(feature)).length;
                 const content = union.size ? shared / union.size : 0;
-                const shape = (Math.min(left.width, right.width) / Math.max(left.width, right.width) + Math.min(left.height, right.height) / Math.max(left.height, right.height)) / 2;
-                return 0.55 * content + 0.25 * Number(left.tag === right.tag) + 0.20 * shape;
+                const shape = (Math.min(left.width, right.width) / Math.max(left.width, right.width)
+                    + Math.min(left.height, right.height) / Math.max(left.height, right.height)) / 2;
+                const structure = jaccard(new Set(left.structure), new Set(right.structure));
+                const component = Math.max(jaccard(left.classes, right.classes), jaccard(left.data, right.data), jaccard(left.ancestors, right.ancestors));
+                const tagRole = Number(left.tag === right.tag) * 0.75 + Number(left.role === right.role) * 0.25;
+                return 0.25 * content + 0.25 * structure + 0.25 * component + 0.15 * tagRole + 0.10 * shape;
             };
             const annotateRepeats = node => {
                 node.children.forEach(annotateRepeats);
                 const candidates = node.children
-                    .filter(child => child.state !== 'hidden' && child.rect[2] > 8 && child.rect[3] > 8)
-                    .map((child, index) => ({child, index, profile: featureProfile(child)}));
+                    .map((child, index) => ({child, index}))
+                    .filter(({child}) => child.state !== 'hidden' && child.rect[2] > 8 && child.rect[3] > 8)
+                    .map(({child, index}) => ({child, index, profile: featureProfile(child)}));
                 const buckets = [];
                 for (const candidate of candidates) {
                     let best = null;
@@ -570,19 +604,46 @@ class BrowserSession:
                     for (const member of best.members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
                     best.prototype = {
                         tag: best.prototype.tag,
+                        role: best.prototype.role,
                         width: best.members.reduce((sum, member) => sum + member.profile.width, 0) / best.members.length,
                         height: best.members.reduce((sum, member) => sum + member.profile.height, 0) / best.members.length,
+                        links: Math.round(best.members.reduce((sum, member) => sum + member.profile.links, 0) / best.members.length),
+                        structure: best.prototype.structure,
+                        classes: best.prototype.classes,
+                        data: best.prototype.data,
+                        ancestors: best.prototype.ancestors,
                         features: new Set([...counts].filter(([, count]) => count / best.members.length >= 0.5).map(([feature]) => feature)),
                     };
                 }
                 const repeated = buckets.filter(bucket => bucket.members.length >= 3).sort((a, b) => b.members.length - a.members.length);
                 if (!repeated.length) return;
-                const bucket = repeated[0];
-                const counts = new Map();
-                for (const member of bucket.members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
-                const core = [...counts].filter(([, count]) => count / bucket.members.length >= 0.75).map(([feature]) => feature);
-                const optional = [...counts].filter(([, count]) => count >= 2 && count / bucket.members.length < 0.75).map(([feature]) => feature);
-                node.repeat = {items: bucket.members.length, indexes: bucket.members.map(member => member.index), core, optional};
+                node.repeats = repeated.flatMap(bucket => {
+                    const runs = [];
+                    let run = [];
+                    for (const member of bucket.members.sort((a, b) => a.index - b.index)) {
+                        const previous = run[run.length - 1];
+                        const between = previous ? node.children.slice(previous.index + 1, member.index) : [];
+                        const boundary = between.some(child => /^h[1-6]$/.test(child.sourceTag || child.tag) || ['section', 'article'].includes(child.sourceTag || child.tag));
+                        if (previous && (member.index - previous.index > 2 || boundary)) {
+                            if (run.length >= 3) runs.push(run);
+                            run = [];
+                        }
+                        run.push(member);
+                    }
+                    if (run.length >= 3) runs.push(run);
+                    return runs.map(members => {
+                        const counts = new Map();
+                        for (const member of members) for (const feature of member.profile.features) counts.set(feature, (counts.get(feature) || 0) + 1);
+                        const core = [...counts].filter(([, count]) => count / members.length >= 0.75).map(([feature]) => feature);
+                        const optional = [...counts].filter(([, count]) => count >= 2 && count / members.length < 0.75).map(([feature]) => feature);
+                        const linkStrip = !core.some(value => ['image', 'price', 'heading', 'long_text'].includes(value))
+                            && members.filter(member => member.profile.links > 0).length / members.length >= 0.75;
+                        const confidence = members.reduce((sum, member) => sum + similarity(member.profile, bucket.prototype), 0) / members.length;
+                        return {items: members.length, indexes: members.map(member => member.index), core, optional,
+                            kind: linkStrip ? 'link_strip' : 'content', confidence: Math.round(confidence * 100) / 100};
+                    });
+                });
+                if (node.repeats.length) node.repeat = node.repeats[0];
             };
             // When a page declares its primary content, use it as the map
             // root. Many commerce headers are div-based rather than nav tags.

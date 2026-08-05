@@ -112,6 +112,14 @@ than blindly trusting DOM order. Exact pixel ordering is not an API contract.
   nearby repeated geometry. Do not merge visually adjacent but semantically
   different cards. A block may contain nested repeating blocks where the DOM
   establishes that relationship.
+- Use the rendered subtree shape together with stable CSS classes, ARIA roles,
+  and `data-*` attribute names as a component fingerprint. Ignore transient
+  state classes such as `active`, `loading`, and carousel position modifiers.
+  Preserve component ancestry when uninformative wrapper elements are removed.
+- A parent may contain several distinct sibling repeat families. Bucket and
+  emit each local run independently (for example, a horizontal category strip
+  followed by an artwork grid); detecting one family must not replace or
+  flatten the parent's other children.
 - Extract repeated cards as `item` atoms before extracting their descendants.
   Associate price, rating, availability, description, and actions with the
   nearest containing item.

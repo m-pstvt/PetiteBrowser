@@ -707,6 +707,55 @@ def test_v2_repeating_block_factors_shared_price_but_drops_from_template():
     run(service.close_all())
 
 
+def test_v2_projection_keeps_distinct_repeat_families_under_one_parent():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    categories = []
+    cards = []
+    for index, label in enumerate(("Digital Art", "Fan Art", "Photography"), start=1):
+        link_id = f"l{index}"
+        session.page.links[link_id] = f"https://example.test/category/{index}"
+        session.page.link_labels[link_id] = label
+        categories.append({
+            "tag": "a", "sourceTag": "a", "label": "", "text": label, "link_id": link_id,
+            "state": "visible", "rect": [(index - 1) * 120, 20, 110, 30], "children": [],
+        })
+    for index, label in enumerate(("Blue fox", "Magic potion", "Flowers"), start=4):
+        link_id = f"l{index}"
+        session.page.links[link_id] = f"https://example.test/art/{index}"
+        session.page.link_labels[link_id] = label
+        x = (index - 4) * 220
+        cards.append({
+            "tag": "article", "sourceTag": "article", "label": "", "text": "",
+            "state": "visible", "rect": [x, 100, 200, 260], "children": [
+                {"tag": "img", "sourceTag": "img", "label": f"{label}, visual art", "link_id": link_id,
+                 "state": "visible", "rect": [x, 100, 200, 200], "children": []},
+                {"tag": "a", "sourceTag": "a", "label": "", "text": label, "link_id": link_id,
+                 "state": "visible", "rect": [x, 310, 200, 30], "children": []},
+            ],
+        })
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 800, 500],
+        "repeats": [
+            {"items": 3, "indexes": [0, 1, 2], "core": ["text"], "kind": "link_strip", "confidence": 0.91},
+            {"items": 3, "indexes": [3, 4, 5], "core": ["image", "text"], "kind": "content", "confidence": 0.93},
+        ],
+        "children": [*categories, *cards],
+    }
+
+    output = service._markdown(session)
+
+    assert output.count("Repeated links [strip") == 1
+    assert output.count("Repeated items [block") == 1
+    assert "Digital Art [l1]" in output
+    assert "Photography [l3]" in output
+    assert "Blue fox" in output and "[l4]" in output
+    assert "Flowers" in output and "[l6]" in output
+    assert output.index("Repeated links [strip") < output.index("Repeated items [block")
+    run(service.close_all())
+
+
 def test_v2_page_phrase_index_factors_repetition_across_unrelated_blocks():
     source = """# Offers
 
