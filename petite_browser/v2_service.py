@@ -17,6 +17,7 @@ from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page,
 V2_SESSION_TTL = timedelta(minutes=5)
 COMPACT_TEXT_MIN_WORDS = 20
 TRACKING_QUERY_KEYS = {"_gl", "fbclid", "gclid", "msclkid"}
+PHRASE_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
 
 
 def _canonical_link_url(value: str) -> str:
@@ -40,6 +41,106 @@ def _clean_link_label(value: str) -> str:
     value = " ".join((value or "").split())
     match = re.fullmatch(r"select to navigate to\s+(.+)", value, re.I)
     return match.group(1).strip() if match else value
+
+
+def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] | None = None,
+                             max_phrases: int = 9) -> str:
+    """Replace page-wide repeated prose with conservatively estimated indexes."""
+    lines = markdown.splitlines()
+    eligible = [
+        index for index, line in enumerate(lines)
+        if line.lstrip().startswith("- ")
+        and "[block;" not in line
+        and not line.lstrip().startswith(("- Shared:", "- Repeated items"))
+    ]
+    occurrences: dict[tuple[str, ...], int] = {}
+    spellings: dict[tuple[str, ...], str] = {}
+
+    for index in eligible:
+        text = re.sub(r"\[[^\]]+\]", " ", lines[index])
+        words = list(PHRASE_WORD.finditer(text))
+        runs: list[list[re.Match[str]]] = []
+        current: list[re.Match[str]] = []
+        for word in words:
+            if current and text[current[-1].end():word.start()].strip():
+                if len(current) >= 3:
+                    runs.append(current)
+                current = []
+            current.append(word)
+        if len(current) >= 3:
+            runs.append(current)
+        for run in runs:
+            for size in range(3, min(8, len(run)) + 1):
+                for start in range(len(run) - size + 1):
+                    window = run[start:start + size]
+                    phrase = text[window[0].start():window[-1].end()]
+                    key = tuple(word.group(0).casefold() for word in window)
+                    occurrences[key] = occurrences.get(key, 0) + 1
+                    spellings.setdefault(key, phrase)
+
+    candidates: list[tuple[int, int, tuple[str, ...]]] = []
+    for key, count in occurrences.items():
+        if count < 4:
+            continue
+        phrase_cost = len(key)
+        reference_cost = 2  # conservative estimate for ~N
+        glossary_cost = phrase_cost + reference_cost + 1
+        estimated_saving = count * phrase_cost - count * reference_cost - glossary_cost
+        if estimated_saving >= 1:
+            candidates.append((estimated_saving, phrase_cost, key))
+    candidates.sort(reverse=True)
+
+    selected: list[tuple[str, str]] = []
+    selected_keys: list[tuple[str, ...]] = []
+    for _, _, key in candidates:
+        if len(selected) >= max_phrases:
+            break
+        # Overlapping dictionary entries make decoding harder and usually
+        # double-count the same saving. Keep the strongest one only.
+        joined = " ".join(key)
+        if any(joined in " ".join(other) or " ".join(other) in joined for other in selected_keys):
+            continue
+        reference = f"~{len(selected) + 1}"
+        phrase = spellings[key]
+        pattern = re.compile(r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, phrase.split())) + r"(?![A-Za-z])", re.I)
+        replaced = 0
+        for index in eligible:
+            lines[index], count = pattern.subn(reference, lines[index])
+            replaced += count
+        if replaced < 4:
+            continue
+        selected.append((reference, phrase))
+        selected_keys.append(key)
+
+    if not selected:
+        return markdown
+    if media:
+        replacements = [
+            (reference, re.compile(r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, phrase.split())) + r"(?![A-Za-z])", re.I))
+            for reference, phrase in selected
+        ]
+        for index in eligible:
+            parts = lines[index].split(" · ")
+            for part_index, part in enumerate(parts):
+                media_match = re.search(r"\[(m\d+)\]", part)
+                if not media_match or "…" not in part:
+                    continue
+                alt = " ".join((media.get(media_match.group(1), {}).get("alt") or "").split())
+                if not alt:
+                    continue
+                for reference, pattern in replacements:
+                    alt = pattern.sub(reference, alt)
+                words = alt.split()
+                preview = " ".join(words[:5]) + ("…" if len(words) > 5 else "")
+                prefix = re.match(r"^(\s*-\s*)", part)
+                handle_start = part.find(media_match.group(0))
+                suffix = part[handle_start:]
+                parts[part_index] = f"{prefix.group(1) if prefix else ''}{preview} {suffix}"
+            lines[index] = " · ".join(parts)
+    glossary = "[phrases: " + " · ".join(f"{reference}={phrase}" for reference, phrase in selected) + "]"
+    insert_at = next((index + 1 for index, line in enumerate(lines) if line.startswith("[revision:")), 1)
+    lines[insert_at:insert_at] = [glossary]
+    return "\n".join(lines).rstrip() + "\n"
 
 
 class V2SessionExpiredError(KeyError):
@@ -1176,7 +1277,7 @@ class V2SessionService:
                     seen_below.add(key)
                     lines.append(f"{'  ' * max(0, depth - minimum_depth)}- {label}")
         session.page.text = text_handles
-        return "\n".join(lines).rstrip() + "\n"
+        return _factor_repeated_phrases("\n".join(lines).rstrip() + "\n", media=session.page.media)
 
     async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
         """Return the canonical geometry-backed V2 Markdown projection."""

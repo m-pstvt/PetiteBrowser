@@ -186,6 +186,14 @@ removed from the individual items and useful facts are emitted once as
 counters are omitted. Values that vary remain attached to their item. A price
 shared by every item is retained once under `Shared`, rather than discarded.
 
+After projection, a page-wide phrase pass may replace prose repeated at least
+four times across otherwise unrelated blocks. Definitions appear once as
+`[phrases: ~1=Save up to]`, and later `~1` occurrences expand to that phrase.
+Use a conservative model-independent estimate of one token per phrase word,
+two tokens per `~N` reference, and the per-entry glossary overhead. Emit
+an index only when the estimated response size decreases. Never index prices,
+numbers, dates, measurements, handles, or phrases shorter than three words.
+
 ```md
 ## Search results [block:g1; items:48; fields:title,price,rating,availability,actions]
 

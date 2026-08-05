@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import asyncio
 
-from petite_browser.v2_service import V2SessionService
+from petite_browser.v2_service import V2SessionService, _factor_repeated_phrases
 
 
 def run(awaitable):
@@ -705,3 +705,44 @@ def test_v2_repeating_block_factors_shared_price_but_drops_from_template():
     assert "From" not in output
     assert "Deal One" in output and "Deal Two" in output and "Deal Three" in output
     run(service.close_all())
+
+
+def test_v2_page_phrase_index_factors_repetition_across_unrelated_blocks():
+    source = """# Offers
+
+[revision:1]
+
+- Save up to $500 on… [m1] [l1]
+- Save up to $100 on tools [l2]
+  - Save up to $70 on storage [l3]
+- Category
+  - Save up to $40 on paint [l4]
+- Save up to $30 on fans [l5]
+- Save up to $20 on garden [l6]
+- Save up to $10 on lighting [l7]
+- Save up to $5 on keys [l8]
+"""
+
+    output = _factor_repeated_phrases(source, media={
+        "m1": {"alt": "Save up to $500 on select premium grills today"},
+    })
+
+    assert "[phrases: ~1=Save up to]" in output
+    assert output.count("~1") == 9  # glossary plus eight occurrences
+    assert output.count("Save up to") == 1
+    assert "$500" in output and "$5" in output
+    assert "~1 $500 on select premium… [m1] [l1]" in output
+
+
+def test_v2_page_phrase_index_rejects_non_saving_short_repetition():
+    source = """# Offers
+
+[revision:1]
+
+- Buy it now [l1]
+- Buy it now [l2]
+- Buy it now [l3]
+- Buy it now [l4]
+"""
+
+    assert _factor_repeated_phrases(source) == source

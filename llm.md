@@ -31,6 +31,8 @@ with a compact legend and may contain these scoped opaque handles:
 Never invent a handle. Link handles remain valid for the session; other handles
 apply to the current page. After a link is introduced as `Label [lN]`, a later
 bare `[lN]` means that same link at its current position.
+When a response contains `[phrases: ~1=some phrase]`, replace each later `~1`
+with that phrase while reading. Phrase indexes apply only to that response.
 Useful images appear in place as `alt text [mN]`; a linked image may also have
 `[lN]`. Resolve `mN` for its full alt text, dimensions, and source URL.
 
