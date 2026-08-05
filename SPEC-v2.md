@@ -128,6 +128,12 @@ than blindly trusting DOM order. Exact pixel ordering is not an API contract.
   as cards or link strips. Preserve the containing sentence as text. Likewise,
   same-document table-of-contents fragments are content structure rather than
   global navigation routes.
+- A large independently linked rendered leaf may represent a visual card when
+  image wrappers were removed during geometry simplification. Use its rendered
+  size to distinguish it from an inline link, and retain one destination handle
+  per card.
+- Preserve meaningful descendant links inside fact-table cells next to their
+  labels. Do not emit unlabelled image/file targets as fact links.
 - Extract repeated cards as `item` atoms before extracting their descendants.
   Associate price, rating, availability, description, and actions with the
   nearest containing item.

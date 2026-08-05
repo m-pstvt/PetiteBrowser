@@ -933,15 +933,14 @@ class V2SessionService:
             visit(node)
             return max(candidates, default=(0, 0.0, 0, ""))[3] or None
 
-        def table_rows(node: dict[str, Any]) -> list[list[str]]:
-            rows: list[list[str]] = []
+        def table_rows(node: dict[str, Any]) -> list[list[dict[str, Any]]]:
+            rows: list[list[dict[str, Any]]] = []
 
             def visit(current: dict[str, Any]) -> None:
                 if (current.get("sourceTag") or current.get("tag")) == "tr":
                     cells = [child for child in current.get("children", []) if (child.get("sourceTag") or child.get("tag")) in {"th", "td"}]
-                    values = [compact(local_values(cell)[0]) for cell in cells if local_values(cell)]
-                    if values:
-                        rows.append(values)
+                    if any(local_values(cell) for cell in cells):
+                        rows.append(cells)
                     return
                 for child in current.get("children", []):
                     visit(child)
@@ -1018,6 +1017,9 @@ class V2SessionService:
         def nested_linked_items(node: dict[str, Any], depth: int = 0) -> list[dict[str, Any]]:
             if depth > 3:
                 return []
+            source_tag = node.get("sourceTag") or node.get("tag")
+            if source_tag in {"p", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "th", "td"}:
+                return []
             raw_repeats = node.get("repeats")
             if not isinstance(raw_repeats, list):
                 raw_repeats = [node["repeat"]] if node.get("repeat") else []
@@ -1035,6 +1037,16 @@ class V2SessionService:
                     choices.append(members)
 
             children = node.get("children", [])
+            direct_links = [primary_link_id(child) for child in children]
+            rich_children = sum(
+                bool({"image", "heading", "price"} & member_features(child))
+                for child in children
+            )
+            if (len(children) >= 3
+                    and sum(bool(link) for link in direct_links) / len(children) >= 0.75
+                    and rich_children / len(children) >= 0.75
+                    and len({link for link in direct_links if link}) >= max(2, round(len(children) * 0.65))):
+                choices.append(children)
             for child in children:
                 nested = nested_linked_items(child, depth + 1)
                 if nested:
@@ -1048,6 +1060,12 @@ class V2SessionService:
                 features.add("text")
             if any(re.search(r"[$£€]\s?\d", value) for value in values):
                 features.add("price")
+            rect = (list(node.get("rect") or []) + [0, 0, 0, 0])[:4]
+            if primary_link_id(node) and not node.get("children") and rect[2] >= 80 and rect[3] >= 80:
+                # Image wrappers are often collapsed into a labelled anchor.
+                # Its sizeable rendered box still distinguishes a visual card
+                # from an inline prose or table-of-contents link.
+                features.add("image")
 
             def visit(current: dict[str, Any]) -> None:
                 tag = current.get("sourceTag") or current.get("tag") or ""
@@ -1175,6 +1193,60 @@ class V2SessionService:
             introduced = link_id in session.introduced_links
             suffix = link_suffix(link_id).strip()
             return suffix if introduced else f"{compact(label)} {suffix}"
+
+        def table_cell_value(cell: dict[str, Any]) -> str:
+            values = local_values(cell)
+            value = compact(values[0]) if values else ""
+            child_values: list[str] = []
+            def collect_fragments(current: dict[str, Any]) -> None:
+                children = current.get("children", [])
+                if children:
+                    for child in children:
+                        collect_fragments(child)
+                    return
+                if (current.get("sourceTag") or current.get("tag")) == "img":
+                    return
+                candidates = local_values(current)
+                if candidates and comparable(candidates[0]) not in {comparable(existing) for existing in child_values}:
+                    child_values.append(candidates[0])
+
+            for child in cell.get("children", []):
+                collect_fragments(child)
+            covered = sum(len(comparable(child_value)) for child_value in child_values)
+            if (len(child_values) >= 2
+                    and all(comparable(child_value) in comparable(value) for child_value in child_values)
+                    and covered / max(1, len(comparable(value))) >= 0.8):
+                # Flex/grid gaps are visual whitespace but innerText may join
+                # adjacent inline children (Actorfilm producer). Child
+                # boundaries provide a readable delimiter.
+                source_order = comparable(value)
+                child_values.sort(key=lambda child_value: source_order.find(comparable(child_value)))
+                value = " · ".join(compact(child_value) for child_value in child_values)
+            links: list[tuple[str, str, bool]] = []
+
+            def visit(current: dict[str, Any]) -> None:
+                link_id = current.get("link_id")
+                if link_id and all(existing != link_id for existing, _, _ in links):
+                    target = session.page.links.get(link_id, "")
+                    if re.search(r"/wiki/(?:File|Image):|\.(?:avif|gif|jpe?g|png|svg|webp)(?:$|[?#])", target, re.I):
+                        return
+                    explicit = " ".join((current.get("label") or current.get("text") or "").split())
+                    label = explicit or session.page.link_labels.get(link_id, "")
+                    if label and _good_link_label(label) and not re.match(r"https?://", label, re.I):
+                        links.append((link_id, label, bool(explicit)))
+                for child in current.get("children", []):
+                    visit(child)
+
+            visit(cell)
+            for link_id, label, explicit in sorted(links, key=lambda item: len(item[1]), reverse=True):
+                suffix = link_suffix(link_id).strip()
+                pattern = re.compile(re.escape(label), re.I)
+                if pattern.search(value):
+                    value = pattern.sub(lambda match: f" {match.group(0)} {suffix} ", value, count=1)
+                    value = " ".join(value.split())
+                elif explicit:
+                    value = f"{value} · {label} {suffix}".strip(" ·")
+            return re.sub(r"\s+([,.;:)])", r"\1", value)
 
         top_routes = session.page.navigation.get("top", [])
         route_link_ids = {item["link_id"] for item in top_routes}
@@ -1379,14 +1451,15 @@ class V2SessionService:
 
                     quick_facts = has_headers(node)
                     lines.append(f"{'  ' * depth}- {'Quick facts' if quick_facts else 'Table'}")
-                    for row in rows[:12]:
+                    rendered_rows = [[table_cell_value(cell) for cell in row if local_values(cell)] for row in rows]
+                    for row in rendered_rows[:12]:
                         if len(row) > 1:
                             lines.append(f"{'  ' * (depth + 1)}- {row[0]}: {' · '.join(row[1:])}")
                         else:
                             lines.append(f"{'  ' * (depth + 1)}- {row[0]}")
-                    if len(rows) > 12:
-                        lines.append(f"{'  ' * (depth + 1)}- {len(rows) - 12} more rows [deferred]")
-                    table_values = [value for row in rows for value in row]
+                    if len(rendered_rows) > 12:
+                        lines.append(f"{'  ' * (depth + 1)}- {len(rendered_rows) - 12} more rows [deferred]")
+                    table_values = [value for row in rendered_rows for value in row]
                     for image_value in image_tokens(node, table_values, include_links=True)[:6]:
                         lines.append(f"{'  ' * (depth + 1)}- {image_value}")
                 return

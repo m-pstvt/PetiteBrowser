@@ -287,6 +287,8 @@ def test_v2_fact_table_retains_media_handle_when_caption_repeats_alt():
 def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))
+    session.page.links["l9"] = "https://example.test/works"
+    session.page.link_labels["l9"] = "Full list"
     session.page.geometry = {
         "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible", "rect": [0, 0, 800, 600],
         "children": [
@@ -295,6 +297,19 @@ def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
                     {"tag": "tr", "sourceTag": "tr", "label": "", "text": "", "state": "visible", "rect": [0, 0, 300, 30], "children": [
                         {"tag": "th", "sourceTag": "th", "label": "", "text": "Official name", "state": "visible", "rect": [0, 0, 100, 30], "children": []},
                         {"tag": "td", "sourceTag": "td", "label": "", "text": "Stonehenge", "state": "visible", "rect": [100, 0, 200, 30], "children": []},
+                    ]},
+                    {"tag": "tr", "sourceTag": "tr", "label": "", "text": "", "state": "visible", "rect": [0, 30, 300, 30], "children": [
+                        {"tag": "th", "sourceTag": "th", "label": "", "text": "Works", "state": "visible", "rect": [0, 30, 100, 30], "children": []},
+                        {"tag": "td", "sourceTag": "td", "label": "", "text": "Full list", "state": "visible", "rect": [100, 30, 200, 30], "children": [
+                            {"tag": "a", "sourceTag": "a", "label": "", "text": "Full list", "link_id": "l9", "state": "visible", "rect": [100, 30, 70, 30], "children": []},
+                        ]},
+                    ]},
+                    {"tag": "tr", "sourceTag": "tr", "label": "", "text": "", "state": "visible", "rect": [0, 60, 300, 30], "children": [
+                        {"tag": "th", "sourceTag": "th", "label": "", "text": "Occupations", "state": "visible", "rect": [0, 60, 100, 30], "children": []},
+                        {"tag": "td", "sourceTag": "td", "label": "", "text": "Actorfilm producer", "state": "visible", "rect": [100, 60, 200, 30], "children": [
+                            {"tag": "span", "sourceTag": "span", "label": "", "text": "Actor", "state": "visible", "rect": [100, 60, 50, 30], "children": []},
+                            {"tag": "span", "sourceTag": "span", "label": "", "text": "film producer", "state": "visible", "rect": [155, 60, 100, 30], "children": []},
+                        ]},
                     ]},
                 ]},
             ]},
@@ -306,6 +321,8 @@ def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
 
     assert "- Quick facts" in output
     assert "  - Official name: Stonehenge" in output
+    assert "  - Works: Full list [l9]" in output
+    assert "  - Occupations: Actor · film producer" in output
     assert "\n- [\n" not in output
     run(service.close_all())
 
@@ -774,18 +791,12 @@ def test_v2_projection_promotes_linked_cards_inside_repeated_layout_rows():
             session.page.link_labels[link_id] = title
             x, y = column * 190, row_number * 240
             cards.append({
-                "tag": "group", "sourceTag": "div", "label": "", "text": "",
-                "state": "visible", "rect": [x, y, 180, 220], "children": [
-                    {"tag": "img", "sourceTag": "img", "label": f"{title}, visual art",
-                     "link_id": link_id, "state": "visible", "rect": [x, y, 180, 180], "children": []},
-                    {"tag": "a", "sourceTag": "a", "label": "", "text": title,
-                     "link_id": link_id, "state": "visible", "rect": [x, y + 185, 180, 25], "children": []},
-                ],
+                "tag": "a", "sourceTag": "a", "label": f"{title}, visual art", "text": "",
+                "link_id": link_id, "state": "visible", "rect": [x, y, 180, 220], "children": [],
             })
         rows.append({
             "tag": "group", "sourceTag": "div", "label": "", "text": "",
             "state": "visible", "rect": [0, row_number * 240, 760, 220],
-            "repeat": {"items": 4, "indexes": [0, 1, 2, 3], "core": ["image", "text"], "kind": "content"},
             "children": cards,
         })
     session.page.geometry = {
