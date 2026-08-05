@@ -317,7 +317,20 @@ Returns the requested bounded word range as prose followed by a compact range
 footer, for example `[t1;w:20-59/84]`. Invalid ranges are clamped to
 the text bounds. The default maximum is 100 words.
 
-### 6.4 Media details
+### 6.4 Contextual search
+
+`GET /v2/pages/p1/search?q=time_base` searches the complete stored page
+model. A result returns the matching atom, its structurally associated context
+(for example `dt+dd`, a table row, containing paragraph, list item, or card),
+and up to three meaningful parents. Parent lines use the same compact atomic
+representation and `lN`/`tN`/`bN` handles as the normal projection.
+Anonymous layout wrappers are skipped.
+
+Short labels and code identifiers must not be returned without explanatory
+context when a definition, row, paragraph, or adjacent description can be
+associated. Duplicate atoms resolving to the same contextual block are merged.
+
+### 6.5 Media details
 
 `GET /v2/pages/p1/media/m1`
 
@@ -325,7 +338,7 @@ Returns a compact Markdown definition list for the media tag: type, alt text,
 source, dimensions, and parent handle, subject to normal redaction policy.
 `source` is the only media detail that may contain a raw URL.
 
-### 6.5 Diagnostic source
+### 6.6 Diagnostic source
 
 `GET /v2/pages/p1/source?format=md` returns visible rendered body text plus
 complete link and image inventories from the current Playwright snapshot. It

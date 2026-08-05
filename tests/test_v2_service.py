@@ -420,6 +420,48 @@ def test_v2_search_covers_offscreen_text_image_alt_and_link_metadata():
     run(service.close_all())
 
 
+def test_v2_search_returns_definition_context_and_atomic_parent_skeleton():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.links["l9"] = "https://example.test/codec-options"
+    session.page.link_labels["l9"] = "Codec options"
+    description = (
+        "Set the encoder time base. It is the fundamental unit of time in seconds "
+        "in terms of which frame timestamps are represented."
+    )
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 800, 1200], "children": [{
+            "tag": "article", "sourceTag": "article", "label": "", "text": "",
+            "state": "visible", "rect": [0, 0, 800, 1200], "children": [
+                {"tag": "h1", "sourceTag": "h1", "label": "", "text": "FFmpeg manual",
+                 "state": "visible", "rect": [0, 0, 500, 40], "children": []},
+                {"tag": "section", "sourceTag": "section", "label": "", "text": "",
+                 "state": "visible", "rect": [0, 60, 800, 1000], "children": [
+                    {"tag": "h2", "sourceTag": "h2", "label": "", "text": "Codec options",
+                     "link_id": "l9", "state": "visible", "rect": [0, 60, 500, 35], "children": []},
+                    {"tag": "dl", "sourceTag": "dl", "label": "", "text": "",
+                     "state": "visible", "rect": [0, 110, 700, 300], "children": [
+                        {"tag": "dt", "sourceTag": "dt", "label": "", "text": "time_base rational number",
+                         "state": "visible", "rect": [0, 110, 300, 25], "children": []},
+                        {"tag": "dd", "sourceTag": "dd", "label": "", "text": description,
+                         "state": "visible", "rect": [20, 140, 680, 80], "children": []},
+                    ]},
+                ]},
+            ],
+        }],
+    }
+
+    output = run(service.text_search(session.id, session.page.id, "time_base"))
+
+    assert "time_base rational number — Set the encoder time base." in output
+    assert "[t" in output
+    assert "Parent: Codec options [l9]" in output
+    assert "Parent: FFmpeg manual" in output
+    assert "Parent: Repeated" not in output
+    run(service.close_all())
+
+
 def test_v2_resolve_combines_text_link_and_media_handles():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

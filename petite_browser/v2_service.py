@@ -570,19 +570,36 @@ class V2SessionService:
             raise ValueError("query must contain 1-120 characters")
         needle = query.casefold()
 
-        entries: dict[str, dict[str, str]] = {}
+        entries: dict[str, dict[str, Any]] = {}
 
-        def add(value: str, *, handle: str = "", searchable: str = "") -> None:
+        def add(
+            value: str,
+            *,
+            handle: str = "",
+            searchable: str = "",
+            node: dict[str, Any] | None = None,
+            parents: tuple[dict[str, Any], ...] = (),
+        ) -> None:
             value = " ".join((value or "").split())
             if not value:
                 return
             key = value.casefold()
             haystack = " ".join((value, searchable)).casefold()
             current = entries.get(key)
-            priority = int(bool(handle)) + int(handle.startswith("t"))
-            current_priority = int(bool(current and current["handle"])) + int(bool(current and current["handle"].startswith("t")))
+            priority = 4 * int(node is not None) + int(bool(handle)) + int(handle.startswith("t"))
+            current_priority = (
+                4 * int(bool(current and current.get("node")))
+                + int(bool(current and current["handle"]))
+                + int(bool(current and current["handle"].startswith("t")))
+            )
             if current is None or priority > current_priority:
-                entries[key] = {"value": value, "handle": handle, "haystack": haystack}
+                entries[key] = {
+                    "value": value,
+                    "handle": handle,
+                    "haystack": haystack,
+                    "node": node,
+                    "parents": parents,
+                }
             else:
                 current["haystack"] = " ".join((current["haystack"], haystack))
 
@@ -591,16 +608,16 @@ class V2SessionService:
 
         text_ids_by_value = {value.casefold(): text_id for text_id, value in session.page.text.items()}
 
-        def visit(node: dict[str, Any]) -> None:
+        def visit(node: dict[str, Any], parents: tuple[dict[str, Any], ...] = ()) -> None:
             tag = node.get("sourceTag") or node.get("tag") or ""
             value = node.get("contentText") or node.get("label") or node.get("text") or ""
             value = " ".join(value.split())
             handle = (node.get("media_id") if tag == "img" else node.get("link_id")) or ""
             if not handle:
                 handle = text_ids_by_value.get(value.casefold(), "")
-            add(value, handle=handle)
+            add(value, handle=handle, node=node, parents=parents)
             for child in node.get("children", []):
-                visit(child)
+                visit(child, (*parents, node))
 
         visit(session.page.geometry)
         add(session.page.title)
@@ -625,7 +642,7 @@ class V2SessionService:
             position = value.casefold().find(needle)
             return len(value[:max(0, position)].split())
 
-        def ensure_text_handle(entry: dict[str, str]) -> str:
+        def ensure_text_handle(entry: dict[str, Any]) -> str:
             if entry["handle"] or len(entry["value"].split()) < COMPACT_TEXT_MIN_WORDS:
                 return entry["handle"]
             text_id = f"t{session.next_text}"
@@ -634,24 +651,176 @@ class V2SessionService:
             entry["handle"] = text_id
             return text_id
 
-        if len(matches) == 1:
-            entry = matches[0]
-            value = entry["value"]
-            handle = ensure_text_handle(entry)
-            excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 12), 100)
-            footer = f"\n\n[{handle};w:{start}-{max(start, end - 1)}/{total}]" if handle.startswith("t") else (f"\n\n[{handle}]" if handle else "")
-            return f"## Search: {query}\n\n{excerpt}{footer}\n"
+        def value_handle(value: str) -> str:
+            normalized = " ".join((value or "").split())
+            existing = text_ids_by_value.get(normalized.casefold())
+            if existing:
+                return existing
+            if len(normalized.split()) < COMPACT_TEXT_MIN_WORDS:
+                return ""
+            text_id = f"t{session.next_text}"
+            session.next_text += 1
+            session.page.text[text_id] = normalized
+            text_ids_by_value[normalized.casefold()] = text_id
+            return text_id
 
-        lines = [f"## Search: {query} [matches:{len(matches)}]", ""]
-        for entry in matches[:20]:
+        def node_value(node: dict[str, Any]) -> str:
+            return " ".join((
+                node.get("contentText") or node.get("label") or node.get("text") or ""
+            ).split())
+
+        def atomic_value(value: str, handle: str = "") -> str:
+            value = " ".join((value or "").split())
+            if not value:
+                return ""
+            if len(value.split()) >= COMPACT_TEXT_MIN_WORDS:
+                text_id = handle if handle.startswith("t") else value_handle(value)
+                return f"{first_words(value)}… [{text_id};w:{len(value.split())}]" if text_id else first_words(value)
+            return f"{value} [{handle}]" if handle else value
+
+        def node_atom(node: dict[str, Any]) -> str:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            value = node_value(node)
+            handle = (node.get("media_id") if tag == "img" else node.get("link_id")) or ""
+            if not value:
+                if tag == "table":
+                    return "Quick facts"
+                repeat = node.get("repeat")
+                if repeat:
+                    kind = "Repeated links" if repeat.get("kind") == "link_strip" else "Repeated items"
+                    return f"{kind} [items:{repeat.get('items', 0)}]"
+                heading = next((
+                    child for child in node.get("children", [])
+                    if re.fullmatch(r"h[1-6]", child.get("sourceTag") or child.get("tag") or "")
+                    and node_value(child)
+                ), None)
+                if heading:
+                    return node_atom(heading)
+                return ""
+            if not handle:
+                handle = text_ids_by_value.get(value.casefold(), "")
+            return atomic_value(value, handle)
+
+        def sibling_context(node: dict[str, Any], parents: tuple[dict[str, Any], ...]) -> str:
+            if not parents:
+                return ""
+            parent = parents[-1]
+            siblings = parent.get("children", [])
+            try:
+                index = next(index for index, sibling in enumerate(siblings) if sibling is node)
+            except StopIteration:
+                return ""
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            if tag == "dt":
+                for sibling in siblings[index + 1:index + 3]:
+                    if (sibling.get("sourceTag") or sibling.get("tag")) == "dd":
+                        return node_atom(sibling)
+            if tag == "dd":
+                for sibling in reversed(siblings[max(0, index - 2):index]):
+                    if (sibling.get("sourceTag") or sibling.get("tag")) == "dt":
+                        return node_atom(sibling)
+            if len(node_value(node).split()) <= 8:
+                for sibling in siblings[index + 1:index + 3]:
+                    sibling_tag = sibling.get("sourceTag") or sibling.get("tag") or ""
+                    if sibling_tag in {"dd", "p", "blockquote"} and node_value(sibling):
+                        return node_atom(sibling)
+            return ""
+
+        def associated_context(entry: dict[str, Any]) -> str:
+            node = entry.get("node")
+            parents = entry.get("parents") or ()
+            if not node:
+                return ""
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            if tag in {"th", "td"}:
+                row = next((
+                    parent for parent in reversed(parents)
+                    if (parent.get("sourceTag") or parent.get("tag")) == "tr"
+                ), None)
+                if row:
+                    cells = [
+                        child for child in row.get("children", [])
+                        if (child.get("sourceTag") or child.get("tag")) in {"th", "td"} and node_value(child)
+                    ]
+                    rendered = [node_atom(cell) for cell in cells]
+                    if len(rendered) > 1:
+                        return f"{rendered[0]}: {' · '.join(rendered[1:])}"
+            if tag == "dt":
+                context = sibling_context(node, parents)
+                if context:
+                    return f"{node_atom(node)} — {context}"
+            if tag == "dd":
+                context = sibling_context(node, parents)
+                if context:
+                    return f"{context} — {node_atom(node)}"
+            for index in range(len(parents) - 1, -1, -1):
+                parent = parents[index]
+                parent_tag = parent.get("sourceTag") or parent.get("tag") or ""
+                if parent_tag in {"dt", "dd"}:
+                    context = sibling_context(parent, parents[:index])
+                    if context:
+                        return (
+                            f"{node_atom(parent)} — {context}"
+                            if parent_tag == "dt" else f"{context} — {node_atom(parent)}"
+                        )
+            for parent in reversed(parents):
+                parent_tag = parent.get("sourceTag") or parent.get("tag") or ""
+                if parent_tag in {"p", "blockquote", "li", "dd", "article"} and node_value(parent):
+                    return node_atom(parent)
+            return sibling_context(node, parents)
+
+        def parent_atoms(entry: dict[str, Any], context: str) -> list[str]:
+            atoms: list[str] = []
+            seen = {entry["value"].casefold(), context.casefold()}
+            for parent in reversed(entry.get("parents") or ()):
+                atom = node_atom(parent)
+                key = atom.casefold()
+                if not atom or key in seen:
+                    continue
+                seen.add(key)
+                atoms.append(atom)
+                if len(atoms) == 3:
+                    break
+            return atoms
+
+        def score(entry: dict[str, Any]) -> tuple[int, int, int]:
+            value = entry["value"].casefold()
+            exact = int(value == needle)
+            identifier = int(bool(re.fullmatch(r"[a-z0-9_.:-]+", query, re.I)) and needle in value)
+            contextual = int(bool(entry.get("node")))
+            return exact, identifier, contextual
+
+        matches.sort(key=score, reverse=True)
+        grouped: dict[str, tuple[dict[str, Any], str]] = {}
+        for entry in matches:
+            context = associated_context(entry)
+            key = (context or entry["value"]).casefold()
+            current = grouped.get(key)
+            if current is None or len(entry["value"]) > len(current[0]["value"]):
+                grouped[key] = (entry, context)
+        results = list(grouped.values())
+        lines = [f"## Search: {query}" + (f" [matches:{len(results)}]" if len(results) > 1 else ""), ""]
+        for entry, context in results[:20]:
             value = entry["value"]
             handle = ensure_text_handle(entry)
-            excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 5), 20)
-            suffix = "…" if end < total else ""
-            handle_suffix = f" [{handle}]" if handle else ""
-            lines.append(f"- {excerpt}{suffix}{handle_suffix}")
-        if len(matches) > 20:
-            lines.append(f"- {len(matches) - 20} more matches")
+            if len(results) == 1:
+                excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 12), 100)
+                handle_suffix = (
+                    f" [{handle};w:{start}-{max(start, end - 1)}/{total}]"
+                    if handle.startswith("t") else (f" [{handle}]" if handle else "")
+                )
+                match_line = f"{excerpt}{handle_suffix}"
+            else:
+                excerpt, start, end, total = word_excerpt(value, max(0, match_start(value) - 5), 20)
+                suffix = "…" if end < total else ""
+                match_line = f"{excerpt}{suffix}{f' [{handle}]' if handle else ''}"
+            lines.append(f"- {match_line}")
+            if context and context.casefold() != match_line.casefold():
+                lines.append(f"  - Context: {context}")
+            for parent in parent_atoms(entry, context):
+                lines.append(f"  - Parent: {parent}")
+        if len(results) > 20:
+            lines.append(f"- {len(results) - 20} more matches")
         return "\n".join(lines) + "\n"
 
     async def media_detail(self, session_id: str, page_id: str, media_id: str) -> str:
