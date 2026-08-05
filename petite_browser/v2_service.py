@@ -262,10 +262,18 @@ class V2SessionService:
 
         navigation_items: list[dict[str, Any]] = []
         seen_navigation: set[tuple[str, str]] = set()
+        current_location = urlparse(url)
         for link in navigation_links[:250]:
             label = " ".join((link.get("label") or "").split())
             href = link.get("href") or ""
             if not href or not _good_link_label(label):
+                continue
+            target_location = urlparse(href)
+            if (target_location.fragment
+                    and target_location.netloc.casefold() == current_location.netloc.casefold()
+                    and target_location.path.rstrip("/") == current_location.path.rstrip("/")):
+                # In-page tables of contents are content structure, not
+                # global routes. Their headings and anchors remain in geometry.
                 continue
             link_id = self._register_link(session, href, label)
             current_link_ids.add(link_id)
@@ -278,7 +286,10 @@ class V2SessionService:
                 "visible": bool(link.get("visible", False)),
             })
 
-        utility = re.compile(r"^(?:account|basket|bag|cart|contact|delivery|help|login|log in|register|search|store finder|track(?: order)?)$", re.I)
+        utility = re.compile(
+            r"^(?:account|create account|article|talk|view source|view history|basket|bag|cart|contact|delivery|help|login|log in|register|search|store finder|track(?: order)?)$",
+            re.I,
+        )
         top_navigation: list[dict[str, Any]] = []
         seen_top: set[str] = set()
         current_host = urlparse(url).netloc.casefold()
@@ -1014,15 +1025,16 @@ class V2SessionService:
             for repeat in raw_repeats:
                 members = direct_repeat_members(node, repeat)
                 links = [primary_link_id(member) for member in members]
+                rich_members = sum(
+                    bool({"image", "heading", "price"} & member_features(member))
+                    for member in members
+                )
                 if (len(members) >= 3 and sum(bool(link) for link in links) / len(members) >= 0.75
+                        and rich_members / len(members) >= 0.75
                         and len({link for link in links if link}) >= max(2, round(len(members) * 0.65))):
                     choices.append(members)
 
             children = node.get("children", [])
-            links = [primary_link_id(child) for child in children]
-            if (len(children) >= 3 and sum(bool(link) for link in links) / len(children) >= 0.75
-                    and len({link for link in links if link}) >= max(2, round(len(children) * 0.65))):
-                choices.append(children)
             for child in children:
                 nested = nested_linked_items(child, depth + 1)
                 if nested:
@@ -1088,6 +1100,12 @@ class V2SessionService:
             source_tag = node.get("sourceTag") or node.get("tag")
             for candidate in candidates:
                 if not candidate or candidate.get("items", 0) < 3:
+                    continue
+                if (source_tag in {"p", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "th", "td"}
+                        and candidate.get("kind") == "link_strip"):
+                    # Inline anchors belong to their prose. Treating them as a
+                    # collection discards the surrounding sentence and makes
+                    # Wikipedia-style articles look like link directories.
                     continue
                 indexes = candidate.get("indexes", list(range(len(children))))
                 members = [children[index] for index in indexes if 0 <= index < len(children)]

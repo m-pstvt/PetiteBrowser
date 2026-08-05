@@ -618,6 +618,7 @@ def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
                 {"label": "TV", "href": "https://news.test/tv?utm_source=header", "depth": 0, "visible": True},
                 {"label": "Film", "href": "https://news.test/film", "depth": 0, "visible": True},
                 {"label": "Business", "href": "https://news.test/business", "depth": 1, "visible": False},
+                {"label": "On this page", "href": "https://news.test#section", "depth": 0, "visible": True},
                 # Sticky/mobile copies should not inflate the route bar or tree.
                 {"label": "TV", "href": "https://news.test/tv", "depth": 0, "visible": True},
             ]
@@ -639,11 +640,13 @@ def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
 
     assert "Routes: TV [l1] · Film [l2]" in output
     assert "More navigation [n1]" in output
+    assert "On this page" not in output
     assert output.count("TV [l1]") == 1
     assert output.count("[l1]") == 4  # route introduction plus one positional marker per card
     navigation = run(service.navigation(session.id, session.page.id, "n1"))
     assert navigation.count("TV [l1]") == 1
     assert "  - Business [l3]" in navigation
+    assert "On this page" not in navigation
 
     session, second = run(service.follow(session.id, session.page.id, "l1"))
     assert session.page.id == "p2"
@@ -799,6 +802,42 @@ def test_v2_projection_promotes_linked_cards_inside_repeated_layout_rows():
     assert "Artwork 1" in output and "[l1]" in output
     assert "Artwork 24" in output and "[l24]" in output
     assert "Artwork 1 · Artwork 2" not in output
+    run(service.close_all())
+
+
+def test_v2_projection_keeps_inline_link_repeats_inside_prose():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    prose = (
+        "Khan began his acting career with a supporting role in Biwi Ho To Aisi, "
+        "followed by his breakthrough in Maine Pyar Kiya and later appeared in "
+        "Saajan, Karan Arjun, Hum Aapke Hain Koun and Biwi No.1."
+    )
+    links = []
+    for index, label in enumerate(("Biwi Ho To Aisi", "Maine Pyar Kiya", "Saajan", "Karan Arjun", "Biwi No.1"), start=1):
+        link_id = f"l{index}"
+        session.page.links[link_id] = f"https://example.test/wiki/{index}"
+        session.page.link_labels[link_id] = label
+        links.append({
+            "tag": "a", "sourceTag": "a", "label": "", "text": label, "link_id": link_id,
+            "state": "visible", "rect": [index * 80, 40, 70, 20], "children": [],
+        })
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 800, 500], "children": [{
+            "tag": "p", "sourceTag": "p", "label": "", "text": "", "contentText": prose,
+            "state": "visible", "rect": [0, 20, 700, 100],
+            "repeat": {"items": 5, "indexes": [0, 1, 2, 3, 4], "core": ["text"], "kind": "link_strip"},
+            "children": links,
+        }],
+    }
+
+    output = service._markdown(session)
+
+    assert "Khan began his acting career… [t" in output
+    assert "Repeated links" not in output
+    assert "Biwi Ho To Aisi [l" not in output
+    assert prose in session.page.text.values()
     run(service.close_all())
 
 
