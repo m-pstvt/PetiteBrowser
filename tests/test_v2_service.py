@@ -1071,7 +1071,7 @@ def test_v2_deferred_repeat_resolves_selected_range_and_all_items():
     run(service.close_all())
 
 
-def test_v2_scroll_resolve_advances_revision_and_returns_new_viewport_only():
+def test_v2_scroll_preserves_revision_and_previous_handles_while_returning_new_viewport():
     class ScrollBrowser(FakeV2Browser):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
@@ -1090,11 +1090,14 @@ def test_v2_scroll_resolve_advances_revision_and_returns_new_viewport_only():
 
     service = V2SessionService(browser_factory=ScrollBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, initial = run(service.create(url="https://example.test"))
+    session.page.text["t5"] = "Text captured before scrolling remains addressable."
     old_page_id = session.page.id
     output = run(service.resolve(session.id, old_page_id, ["scroll"]))
+    previous_text = run(service.resolve(session.id, old_page_id, ["t5"]))
 
     assert "Continue [scroll]" in initial
-    assert session.page.id == "p2" and session.revision == 2
+    assert session.page.id == old_page_id == "p1" and session.revision == 1
     assert "Second viewport" in output and "First viewport" not in output
     assert "Continue [scroll]" in output
+    assert "Text captured before scrolling remains addressable." in previous_text
     run(service.close_all())

@@ -656,14 +656,52 @@ class V2SessionService:
             include_chrome=False, max_items=max(12, len(selected)),
         )
 
+    @staticmethod
+    def _merge_scroll_handles(previous: V2Page, current: V2Page) -> None:
+        """Keep handles addressable when only the viewport, not the page, changes."""
+        current.text = {**previous.text, **current.text}
+        current.media = {**previous.media, **current.media}
+        current.links = {**previous.links, **current.links}
+        current.link_labels = {**previous.link_labels, **current.link_labels}
+        current.deferred = {**previous.deferred, **current.deferred}
+        current.deferred_keys = {**current.deferred_keys, **previous.deferred_keys}
+        current.page_map.blocks = {**previous.page_map.blocks, **current.page_map.blocks}
+        current.page_map.items = {**previous.page_map.items, **current.page_map.items}
+        current.page_map.expansions = {**previous.page_map.expansions, **current.page_map.expansions}
+
+        def merge_id_maps(prefix: str, old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+            merged = dict(old)
+            used = set(merged)
+            next_id = max((int(handle.removeprefix(prefix)) for handle in used if handle.startswith(prefix) and handle.removeprefix(prefix).isdigit()), default=0) + 1
+            for handle, value in new.items():
+                if handle not in used:
+                    merged[handle] = value
+                    used.add(handle)
+                    continue
+                replacement = f"{prefix}{next_id}"
+                while replacement in used:
+                    next_id += 1
+                    replacement = f"{prefix}{next_id}"
+                copied = dict(value)
+                copied["id"] = replacement
+                merged[replacement] = copied
+                used.add(replacement)
+                next_id += 1
+            return merged
+
+        current.controls = merge_id_maps("b", previous.controls, current.controls)
+        current.forms = merge_id_maps("f", previous.forms, current.forms)
+        current.searches = merge_id_maps("q", previous.searches, current.searches)
+
     async def scroll(self, session_id: str, page_id: str) -> tuple[V2Session, str]:
-        """Advance one viewport and return only the newly visible semantic band."""
+        """Advance one viewport without invalidating handles from this page."""
         session = await self.get(session_id, page_id)
         result = await session.browser.scroll_viewport()
         if not result.get("moved"):
             return session, "## Scroll\n\nEnd of page.\n"
-        session.revision += 1
+        previous = session.page
         session.page = await self._render(session, session.page.url)
+        self._merge_scroll_handles(previous, session.page)
         markdown = self._projection_markdown(
             session, viewport_band=True, fragment_title="Next viewport [scroll]", include_chrome=False,
         ).rstrip()

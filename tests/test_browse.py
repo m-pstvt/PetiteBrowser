@@ -118,7 +118,7 @@ def test_interactive_scroll_uses_new_page_id_for_later_requests(monkeypatch):
             return "compact page", {"x-session-id": "s1", "x-page-id": "p1"}
         assert url.endswith("/v2/pages/p1/resolve")
         assert payload == {"ids": ["scroll"]}
-        return "next viewport", {"x-page-id": "p2"}
+        return "next viewport", {"x-page-id": "p1"}
 
     def fake_get(url, *, headers=None):
         requested.append(url)
@@ -135,7 +135,7 @@ def test_interactive_scroll_uses_new_page_id_for_later_requests(monkeypatch):
     import asyncio
     asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000"))
 
-    assert requested == ["http://127.0.0.1:8000/v2/pages/p2/source?format=md"]
+    assert requested == ["http://127.0.0.1:8000/v2/pages/p1/source?format=md"]
 
 
 def test_interactive_site_search_preserves_query_and_uses_new_page_id(monkeypatch):

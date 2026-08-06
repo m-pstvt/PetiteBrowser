@@ -312,8 +312,9 @@ Returns only the requested object's direct content in Markdown. Its opening
 line carries its compact handle and range. `x2` returns the next default slice,
 `x2(index,count)` uses a zero-based absolute item index, and `x2(all)` returns
 all stored items. It must preserve item-local fields and actions. Resolve
-`{"ids":["scroll"]}` alone to advance one live viewport; a successful scroll
-creates a new page revision and returns only the newly visible semantic band.
+`{"ids":["scroll"]}` alone to advance one live viewport. Scroll-only movement
+keeps the current page revision and preserves all handles already returned for
+that page, while returning only the newly visible semantic band.
 The legacy paginated `GET /expand/{handle_id}` remains available.
 
 ### 6.3 Read long text

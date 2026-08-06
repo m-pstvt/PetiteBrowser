@@ -27,7 +27,8 @@ with a compact legend and may contain these scoped opaque handles:
 - `[nN]` — deferred navigation tree (for example, a hidden mega-menu).
 - `[qN]` — site-search input. Submit a query to the site-search endpoint.
 - `[xN]` — deferred section/items. Resolve `xN`, zero-based `xN(index,count)`, or `xN(all)`.
-- `[scroll]` — resolve alone to advance one viewport.
+- `[scroll]` — resolve alone to advance one viewport; it keeps the current
+  page revision and prior handles valid.
 
 Never invent a handle. Link handles remain valid for the session; other handles
 apply to the current page. After a link is introduced as `Label [lN]`, a later
