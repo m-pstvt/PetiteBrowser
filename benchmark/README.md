@@ -64,6 +64,26 @@ export NVIDIA_API_KEY='your-key'
   --model 'your-nvidia-model-id'
 ```
 
+## Run one Petite Browser agent
+
+To let an OpenRouter model complete a task using the live Petite Browser page,
+set `OPENROUTER_API_KEY` and run:
+
+```bash
+.venv/bin/python benchmark/agent.py \
+  'https://www.dunelm.com/search?q=coffee+table' \
+  'Find the dimensions and price for the Fulton coffee table'
+```
+
+The model defaults to `openrouter/auto`; select another model with
+`--model`. The script appends the task to `llm.md`, opens the URL through the
+local V2 API, executes tool calls until the model answers, and appends the
+complete run (answer, tool calls, per-call usage, and reported cost) to
+`benchmark/agent-results.jsonl`.
+
+Useful options are `--max-steps`, `--request-timeout`, `--server`, and
+`--output`.
+
 Only one key is needed. Using the same model and key makes the comparison more
 controlled; the script separates the two arms in its own log.
 

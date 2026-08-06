@@ -111,15 +111,15 @@ PETITE_TOOL = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["page", "follow", "expand", "text", "search", "resolve"],
+                    "enum": ["page", "follow", "expand", "text", "search", "site_search", "resolve", "scroll", "items", "media", "navigation"],
                 },
-                "id": {"type": "string", "description": "A displayed lN, bN, or tN handle."},
+                "id": {"type": "string", "description": "A displayed lN, bN, qN, tN, mN, nN, or xN handle."},
                 "ids": {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "One to twenty displayed handles for resolve.",
                 },
-                "query": {"type": "string", "description": "Words to find in deferred page text."},
+                "query": {"type": "string", "description": "Words for page search or a displayed site-search qN handle."},
                 "start_word": {"type": "integer", "minimum": 0},
                 "word_count": {"type": "integer", "minimum": 1, "maximum": 500},
             },
@@ -188,8 +188,18 @@ class PetiteTool:
             return self._call("GET", f"{page}/text/{arguments['id']}?{query}")
         if action == "search":
             return self._call("GET", f"{page}/search?{urlencode({'query': arguments['query']})}")
+        if action == "site_search":
+            return self._call("POST", f"{page}/search/{arguments['id']}", payload={"query": arguments["query"]})
         if action == "resolve":
             return self._call("POST", f"{page}/resolve", payload={"ids": arguments["ids"]})
+        if action == "scroll":
+            return self._call("POST", f"{page}/resolve", payload={"ids": ["scroll"]})
+        if action == "items":
+            return self._call("POST", f"{page}/items", payload={"ids": arguments["ids"]})
+        if action == "media":
+            return self._call("GET", f"{page}/media/{arguments['id']}")
+        if action == "navigation":
+            return self._call("GET", f"{page}/navigation/{arguments['id']}")
         raise ValueError(f"unsupported Petite Browser action: {action}")
 
     def close(self) -> None:
