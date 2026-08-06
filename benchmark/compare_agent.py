@@ -38,12 +38,35 @@ def fetch_jina(
     max_chars: int,
     api_key: str | None = None,
 ) -> tuple[str, str, bool]:
-    """Fetch Jina Reader Markdown, applying a recorded safety cap."""
-    jina_url = f"https://r.jina.ai/{url}"
-    headers = {"Accept": "text/plain"}
+    """Fetch Jina Reader Markdown, applying a recorded safety cap.
+
+    Some source hosts allow Jina's HTTP fetch but reject its HTTPS fetch at a
+    Cloudflare layer. Try the HTTPS source first, then retry over HTTP only for
+    a 403 response. The Jina API URL that succeeds is returned to the caller.
+    """
+    source_urls = [url]
+    if url.lower().startswith("https://"):
+        source_urls.append("http://" + url[8:])
+    headers = {
+        "Accept": "text/plain",
+        "User-Agent": "Mozilla/5.0 (compatible; PetiteBrowserBenchmark/1.0)",
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    body, _ = http_request("GET", jina_url, headers=headers, timeout=timeout)
+    last_error: RuntimeError | None = None
+    for source_url in source_urls:
+        jina_url = f"https://r.jina.ai/{source_url}"
+        try:
+            body, _ = http_request("GET", jina_url, headers=headers, timeout=timeout)
+            break
+        except RuntimeError as exc:
+            last_error = exc
+            if source_url != source_urls[-1] and "HTTP 403" in str(exc):
+                continue
+            raise
+    else:
+        assert last_error is not None
+        raise last_error
     if len(body) <= max_chars:
         return body, jina_url, False
     marker = f"\n\n[truncated by benchmark at {max_chars} characters]"
