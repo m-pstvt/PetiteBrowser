@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import re
+from copy import deepcopy
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -182,6 +183,8 @@ class V2Page:
     page_map: PageMap = field(default_factory=PageMap)
     geometry: dict[str, Any] = field(default_factory=dict)
     navigation: dict[str, Any] = field(default_factory=dict)
+    deferred: dict[str, dict[str, Any]] = field(default_factory=dict)
+    deferred_keys: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -537,14 +540,110 @@ class V2SessionService:
         excerpt, start, end, total = word_excerpt(text, start_word, min(word_count, 100))
         return f"{excerpt}\n\n[{text_id};w:{start}-{max(start, end - 1)}/{total}]\n"
 
+    @staticmethod
+    def _visible_geometry(node: dict[str, Any]) -> dict[str, Any]:
+        clone = deepcopy(node)
+
+        def visit(current: dict[str, Any]) -> None:
+            if current.get("state") in {"above_viewport", "below_viewport"}:
+                current["state"] = "visible"
+            for child in current.get("children", []):
+                visit(child)
+
+        visit(clone)
+        return clone
+
+    def _resolve_deferred(self, session: V2Session, token: str) -> str:
+        match = re.fullmatch(r"(x\d+)(?:\((all|\d+,\d+)\))?", token)
+        if not match:
+            raise ValueError("invalid deferred selector")
+        handle_id, selector = match.groups()
+        payload = session.page.deferred.get(handle_id)
+        if payload is None:
+            block = session.page.page_map.block_for_expansion(handle_id)
+            if block is None:
+                raise KeyError("UNKNOWN_ELEMENT_ID")
+            if selector == "all":
+                start, count = 0, block.count
+            elif selector:
+                start, count = map(int, selector.split(","))
+            else:
+                start, count = len(block.visible_items), 10
+            if count < 1 or (selector != "all" and count > 500) or start < 0 or start >= block.count:
+                raise ValueError("deferred range must address 1-500 existing items")
+            selected = block.items[start:start + count]
+            lines = [f"## {block.label} [{token}; items:{start}-{start + len(selected) - 1}/{block.count}]", ""]
+            for item in selected:
+                details = item_details(item)
+                facts = [details.get(key, "") for key in ("offer", "label", "price", "was", "variants")]
+                lines.append(f"- {' · '.join(value for value in facts if value)}")
+            return "\n".join(lines).rstrip() + "\n"
+
+        label = payload.get("label") or "Deferred content"
+        if payload["kind"] == "section":
+            if selector not in {None, "all"}:
+                raise ValueError("section handles do not accept item ranges")
+            nodes = [self._visible_geometry(node) for node in payload.get("nodes", [])]
+            root = {"tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible",
+                    "rect": [0, 0, 1, 1], "children": nodes}
+            return self._projection_markdown(
+                session, tree_override=root, reveal_offscreen=True, fragment_title=f"{label} [{handle_id}]",
+                include_chrome=False, max_items=100,
+            )
+
+        members = payload.get("members", [])
+        if selector == "all":
+            start, count = 0, len(members)
+        elif selector:
+            start, count = map(int, selector.split(","))
+        else:
+            start, count = int(payload.get("shown", 0)), 10
+        if count < 1 or (selector != "all" and count > 500) or start < 0 or start >= len(members):
+            raise ValueError("deferred range must address 1-500 existing items")
+        selected = [self._visible_geometry(member) for member in members[start:start + count]]
+        root = {
+            "tag": "section", "sourceTag": "section", "label": "", "text": "", "state": "visible",
+            "rect": [0, 0, 1, 1], "children": selected,
+            "repeat": {"items": len(selected), "indexes": list(range(len(selected))),
+                       "core": payload.get("core") or ["text"]},
+        }
+        end = start + len(selected)
+        return self._projection_markdown(
+            session, tree_override=root, reveal_offscreen=True,
+            fragment_title=f"{label} [{handle_id};items:{start}-{end - 1}/{len(members)}]",
+            include_chrome=False, max_items=max(12, len(selected)),
+        )
+
+    async def scroll(self, session_id: str, page_id: str) -> tuple[V2Session, str]:
+        """Advance one viewport and return only the newly visible semantic band."""
+        session = await self.get(session_id, page_id)
+        result = await session.browser.scroll_viewport()
+        if not result.get("moved"):
+            return session, "## Scroll\n\nEnd of page.\n"
+        session.revision += 1
+        session.page = await self._render(session, session.page.url)
+        markdown = self._projection_markdown(
+            session, viewport_band=True, fragment_title="Next viewport [scroll]", include_chrome=False,
+        ).rstrip()
+        if not result.get("at_end"):
+            markdown += "\n\nContinue [scroll]"
+        return session, markdown + "\n"
+
     async def resolve(self, session_id: str, page_id: str, handle_ids: list[str]) -> str:
         """Resolve several text, link, media, or control handles in one call."""
         session = await self.get(session_id, page_id)
         if not handle_ids or len(handle_ids) > 20:
             raise ValueError("resolve request must contain 1-20 IDs")
+        if "scroll" in handle_ids:
+            if handle_ids != ["scroll"]:
+                raise ValueError("scroll must be resolved alone")
+            _, markdown = await self.scroll(session_id, page_id)
+            return markdown
         lines = ["## Resolved", ""]
         for handle_id in handle_ids:
-            if handle_id in session.page.text:
+            if re.fullmatch(r"x\d+(?:\((?:all|\d+,\d+)\))?", handle_id):
+                lines.append(self._resolve_deferred(session, handle_id).rstrip())
+            elif handle_id in session.page.text:
                 excerpt, start, end, total = word_excerpt(session.page.text[handle_id], 0, 100)
                 lines.append(f"- [{handle_id}] {excerpt}{'…' if end < total else ''} [{handle_id};w:{start}-{max(start, end - 1)}/{total}]")
             elif handle_id in session.page.links or handle_id in session.stable_links:
@@ -908,9 +1007,19 @@ class V2SessionService:
             lines.append("No strong repeated patterns found.")
         return "\n".join(lines).rstrip() + "\n"
 
-    def _projection_markdown(self, session: V2Session, *, max_items: int = 12) -> str:
+    def _projection_markdown(
+        self,
+        session: V2Session,
+        *,
+        max_items: int = 12,
+        tree_override: dict[str, Any] | None = None,
+        reveal_offscreen: bool = False,
+        viewport_band: bool = False,
+        fragment_title: str = "",
+        include_chrome: bool = True,
+    ) -> str:
         """Project the stored rendered geometry into the canonical V2 Markdown."""
-        tree = session.page.geometry
+        tree = tree_override or session.page.geometry
         if not tree:
             return f"# {session.page.title}\n\nNo rendered page map is available.\n"
         text_handles: dict[str, str] = dict(session.page.text)
@@ -1155,8 +1264,9 @@ class V2SessionService:
             visit(tree)
             return owner
 
-        for control_id, control in session.page.controls.items():
-            control_owners.setdefault(id(owner_for(control)), []).append((control_id, control))
+        if include_chrome:
+            for control_id, control in session.page.controls.items():
+                control_owners.setdefault(id(owner_for(control)), []).append((control_id, control))
 
         # A search filter sidebar is often visually inside <main>, rather than
         # an <aside>. Treat a dense cluster of disclosures in the left third
@@ -1167,7 +1277,8 @@ class V2SessionService:
         left_limit = root_left + root_width * 0.34
         left_controls = [
             control for control in session.page.controls.values()
-            if control.get("kind") == "disclosure"
+            if include_chrome
+            and control.get("kind") == "disclosure"
             and (control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] / 2 < left_limit
         ]
         sidebar_edge = None
@@ -1345,11 +1456,49 @@ class V2SessionService:
 
         select_primary_repeat(tree)
 
-        lines = [f"# {session.page.title}", "", "[legend: l link · t text · b expand · m media · n navigation]", f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", ""]
-        below_lines: list[tuple[int, str]] = []
+        lines = ([f"## {fragment_title}", ""] if fragment_title else [
+            f"# {session.page.title}", "",
+            "[legend: l link · t text · b expand · m media · n navigation · x deferred · scroll next viewport]",
+            f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", "",
+        ])
+        below_lines: list[tuple[int, str, str]] = []
         has_below_viewport = False
         emitted: set[tuple[int, int, int, int]] = set()
         response_links: set[str] = set()
+
+        geometry_parents: dict[int, tuple[dict[str, Any], int]] = {}
+
+        def index_parents(node: dict[str, Any]) -> None:
+            for index, child in enumerate(node.get("children", [])):
+                geometry_parents[id(child)] = (node, index)
+                index_parents(child)
+
+        index_parents(tree)
+
+        def register_deferred(key: str, payload: dict[str, Any]) -> str:
+            handle_id = session.page.deferred_keys.get(key)
+            if handle_id is None:
+                handle_id = f"x{session.next_expand}"
+                session.next_expand += 1
+                session.page.deferred_keys[key] = handle_id
+            session.page.deferred[handle_id] = payload
+            return handle_id
+
+        def section_scope(node: dict[str, Any]) -> list[dict[str, Any]]:
+            """Return a heading and its following sibling content as one section."""
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            parent_record = geometry_parents.get(id(node))
+            if not parent_record or not re.fullmatch(r"h[1-6]", tag):
+                return [node]
+            parent, index = parent_record
+            level = int(tag[1])
+            scope = [node]
+            for sibling in parent.get("children", [])[index + 1:]:
+                sibling_tag = sibling.get("sourceTag") or sibling.get("tag") or ""
+                if re.fullmatch(r"h[1-6]", sibling_tag) and int(sibling_tag[1]) <= level:
+                    break
+                scope.append(sibling)
+            return scope
 
         def link_suffix(link_id: str | None) -> str:
             if not link_id:
@@ -1417,7 +1566,7 @@ class V2SessionService:
                     value = f"{value} · {label} {suffix}".strip(" ·")
             return re.sub(r"\s+([,.;:)])", r"\1", value)
 
-        top_routes = session.page.navigation.get("top", [])
+        top_routes = session.page.navigation.get("top", []) if include_chrome else []
         route_link_ids = {item["link_id"] for item in top_routes}
         route_labels = {item["link_id"]: item["label"] for item in top_routes}
         if top_routes:
@@ -1451,12 +1600,17 @@ class V2SessionService:
             kind = repeat.get("kind")
             core = ",".join(repeat.get("core", [])) or "text"
             descriptor = "Repeated links [strip" if kind == "link_strip" else "Repeated items [block"
-            lines.append(f"{'  ' * depth}- {descriptor}; items:{repeat['items']}; fields:{core}]")
             children = node.get("children", [])
             member_indexes = repeat.get("indexes", list(range(len(children))))
             members = repeat.get("_members") or [
                 children[index] for index in member_indexes if 0 <= index < len(children)
             ]
+            if viewport_band:
+                members = [member for member in members if member.get("state", "visible") == "visible"]
+                if not members:
+                    return
+            total_items = len(members) if viewport_band else int(repeat.get("items", len(members)))
+            lines.append(f"{'  ' * depth}- {descriptor}; items:{total_items}; fields:{core}]")
             member_values = [local_values(member) for member in members]
             common_values: set[str] = set.intersection(
                 *({comparable(value) for value in values if value} for values in member_values)
@@ -1468,7 +1622,7 @@ class V2SessionService:
             if shared:
                 lines.append(f"{'  ' * (depth + 1)}- Shared: {' · '.join(compact(value) for value in shared)}")
             primary = node is primary_repeat_node and repeat_key(repeat) == primary_repeat_value_key
-            limit = min(50, repeat["items"]) if kind == "link_strip" else 100 if primary else max_items
+            limit = min(50, total_items) if kind == "link_strip" else max(100, max_items) if primary else max_items
             detailed_visible = 0
             emitted_items = 0
             for child in members[:limit]:
@@ -1506,9 +1660,18 @@ class V2SessionService:
                         f"{' · '.join([*values, *media_values, *context_links])}{suffix}"
                     )
                     emitted_items += 1
-            remaining = repeat["items"] - min(repeat["items"], emitted_items)
-            if remaining:
-                lines.append(f"{'  ' * (depth + 1)}- {remaining} more items [deferred]")
+            remaining = total_items - min(total_items, len(members[:limit]))
+            if remaining and not viewport_band:
+                rect = ",".join(str(value) for value in (node.get("rect") or []))
+                key = f"items:{rect}:{repeat_key(repeat)}"
+                handle_id = register_deferred(key, {
+                    "kind": "items", "label": item_title(node) or "Repeated items",
+                    "members": members, "shown": min(limit, len(members)), "core": list(repeat.get("core", [])),
+                })
+                lines.append(
+                    f"{'  ' * (depth + 1)}- {remaining} more items "
+                    f"[{handle_id};items:{len(members)};shown:{min(limit, len(members))}]"
+                )
 
         def emit_children(node: dict[str, Any], depth: int) -> None:
             repeats = usable_repeats(node)
@@ -1566,6 +1729,10 @@ class V2SessionService:
         def emit(node: dict[str, Any], depth: int = 0) -> None:
             nonlocal has_below_viewport
             state = node.get("state", "visible")
+            if viewport_band and state == "above_viewport":
+                return
+            if reveal_offscreen and state in {"above_viewport", "below_viewport"}:
+                state = "visible"
             if state == "hidden":
                 # A disclosure can be located in content that itself is below
                 # the initial viewport. Keep the handle discoverable even when
@@ -1582,11 +1749,15 @@ class V2SessionService:
                     emitted.add(rect)
                     tag = node.get("sourceTag") or node.get("tag") or ""
                     if re.fullmatch(r"h[1-6]", tag) or tag in {"section", "article"} or heading_count(node):
-                        label = compact(item_title(node))
+                        raw_label = item_title(node)
+                        label = compact(raw_label)
                         if label:
-                            below_lines.append((depth, label))
+                            scope = section_scope(node)
+                            key = f"section:{','.join(str(value) for value in rect)}:{raw_label}"
+                            handle_id = register_deferred(key, {"kind": "section", "label": raw_label, "nodes": scope})
+                            below_lines.append((depth, label, handle_id))
                 for control_id, control in control_owners.get(id(node), []):
-                    below_lines.append((depth + 1, f"{compact(control['label'])} [{control_id}]"))
+                    below_lines.append((depth + 1, f"{compact(control['label'])} [{control_id}]", ""))
                 return
             if state == "collapsed":
                 for control_id, control in control_owners.get(id(node), []):
@@ -1669,17 +1840,19 @@ class V2SessionService:
             emit_children(node, depth)
 
         emit(tree)
-        if has_below_viewport:
+        if has_below_viewport and not fragment_title:
             lines.extend(("", "## Below viewport [BV]", ""))
             if below_lines:
-                minimum_depth = min(depth for depth, _ in below_lines)
+                minimum_depth = min(depth for depth, _, _ in below_lines)
                 seen_below: set[str] = set()
-                for depth, label in below_lines:
+                for depth, label, handle_id in below_lines:
                     key = comparable(label)
                     if not key or key in seen_below:
                         continue
                     seen_below.add(key)
-                    lines.append(f"{'  ' * max(0, depth - minimum_depth)}- {label}")
+                    suffix = f" [{handle_id}]" if handle_id else ""
+                    lines.append(f"{'  ' * max(0, depth - minimum_depth)}- {label}{suffix}")
+            lines.append("- Continue [scroll]")
         session.page.text = text_handles
         return _factor_repeated_phrases("\n".join(lines).rstrip() + "\n", media=session.page.media)
 

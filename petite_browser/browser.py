@@ -1017,6 +1017,28 @@ class BrowserSession:
         await self.page.evaluate("window.scrollTo(0, 0)")
         return first, second
 
+    async def scroll_viewport(self, *, screens: int = 1) -> dict[str, int | bool]:
+        """Scroll down by a bounded number of viewports and report movement."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        screens = max(1, min(int(screens), 5))
+        before = await self.page.evaluate(
+            "() => ({y: Math.round(window.scrollY), height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), viewport: window.innerHeight})"
+        )
+        await self.page.evaluate("screens => window.scrollBy(0, window.innerHeight * screens)", screens)
+        await self.page.wait_for_timeout(250)
+        after = await self.page.evaluate(
+            "() => ({y: Math.round(window.scrollY), height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), viewport: window.innerHeight})"
+        )
+        return {
+            "before": int(before["y"]),
+            "after": int(after["y"]),
+            "height": int(after["height"]),
+            "viewport": int(after["viewport"]),
+            "moved": int(after["y"]) > int(before["y"]),
+            "at_end": int(after["y"]) + int(after["viewport"]) >= int(after["height"]) - 2,
+        }
+
     async def sampled_viewport_links(self) -> tuple[bytes, list[dict[str, str]], bytes, list[dict[str, str]]]:
         """Sample two viewports and their visible links, restoring scroll afterwards."""
         if self.page is None:

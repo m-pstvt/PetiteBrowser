@@ -107,3 +107,32 @@ def test_interactive_navigation_reuses_current_page(monkeypatch, capsys):
 
     assert "TV [l2]" in capsys.readouterr().out
     assert requested == [("http://127.0.0.1:8000/v2/pages/p1/navigation/n1", {"X-Session-Id": "s1"})]
+
+
+def test_interactive_scroll_uses_new_page_id_for_later_requests(monkeypatch):
+    requested = []
+    selections = iter(("scroll", "fm", "q"))
+
+    def fake_post(url, payload=None, *, headers=None):
+        if url.endswith("/v2/sessions"):
+            return "compact page", {"x-session-id": "s1", "x-page-id": "p1"}
+        assert url.endswith("/v2/pages/p1/resolve")
+        assert payload == {"ids": ["scroll"]}
+        return "next viewport", {"x-page-id": "p2"}
+
+    def fake_get(url, *, headers=None):
+        requested.append(url)
+        return "# full markdown", {}
+
+    async def fake_prompt():
+        return next(selections)
+
+    monkeypatch.setattr(_MODULE, "_post", fake_post)
+    monkeypatch.setattr(_MODULE, "_get", fake_get)
+    monkeypatch.setattr(_MODULE, "_prompt", fake_prompt)
+    monkeypatch.setattr(_MODULE, "_delete", lambda *args, **kwargs: ("", {}))
+
+    import asyncio
+    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000"))
+
+    assert requested == ["http://127.0.0.1:8000/v2/pages/p2/source?format=md"]

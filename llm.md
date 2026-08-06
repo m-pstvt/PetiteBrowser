@@ -25,8 +25,8 @@ with a compact legend and may contain these scoped opaque handles:
 - `[bN]` — expandable disclosure, such as product details.
 - `[mN]` — media asset.
 - `[nN]` — deferred navigation tree (for example, a hidden mega-menu).
-- `## Below viewport [BV]` — one outline of offscreen sections whose bodies
-  were not sent; search still covers their stored content.
+- `[xN]` — deferred section/items. Resolve `xN`, zero-based `xN(index,count)`, or `xN(all)`.
+- `[scroll]` — resolve alone to advance one viewport.
 
 Never invent a handle. Link handles remain valid for the session; other handles
 apply to the current page. After a link is introduced as `Label [lN]`, a later
@@ -74,7 +74,7 @@ Useful images appear in place as `alt text [mN]`; a linked image may also have
 
    ```text
    POST /v2/pages/{page_id}/resolve
-   {"ids":["l31","t6","m4"]}
+   {"ids":["l31","t6","m4","x2(12,5)"]}
    ```
 
 ## Rules of thumb

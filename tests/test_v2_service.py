@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 import asyncio
+import re
 
 from petite_browser.v2_service import V2SessionService, _factor_repeated_phrases
 
@@ -933,3 +934,81 @@ def test_v2_page_phrase_index_rejects_non_saving_short_repetition():
 """
 
     assert _factor_repeated_phrases(source) == source
+
+
+def test_v2_below_viewport_section_gets_resolvable_x_handle_with_its_body():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 3000], "children": [
+            {"tag": "h2", "sourceTag": "h2", "text": "Specifications", "state": "below_viewport", "rect": [0, 1900, 600, 40], "children": []},
+            {"tag": "p", "sourceTag": "p", "text": "Width 90 cm and height 45 cm.", "state": "below_viewport", "rect": [0, 1950, 600, 60], "children": []},
+        ],
+    }
+
+    output = service._markdown(session)
+    handle = re.search(r"Specifications \[(x\d+)\]", output).group(1)
+    resolved = run(service.resolve(session.id, session.page.id, [handle]))
+
+    assert "Width 90 cm and height 45 cm." in resolved
+    run(service.close_all())
+
+
+def test_v2_deferred_repeat_resolves_selected_range_and_all_items():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    def item(label: str, y: int, *, price: bool = False) -> dict:
+        children = [{"tag": "h2", "sourceTag": "h2", "text": label, "state": "visible", "rect": [0, y, 300, 30], "children": []}]
+        if price:
+            children.append({"tag": "p", "sourceTag": "p", "text": "£10", "state": "visible", "rect": [0, y + 35, 100, 20], "children": []})
+        return {"tag": "li", "sourceTag": "li", "state": "visible", "rect": [0, y, 500, 60], "children": children}
+
+    products = [item(f"Product {index}", 50 + index * 70, price=True) for index in range(3)]
+    stories = [item(f"Story {index}", 500 + index * 50) for index in range(16)]
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 3000], "children": [
+            {"tag": "ul", "sourceTag": "ul", "state": "visible", "rect": [0, 50, 600, 300], "children": products,
+             "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["heading", "price"]}},
+            {"tag": "ul", "sourceTag": "ul", "state": "visible", "rect": [0, 500, 600, 1000], "children": stories,
+             "repeat": {"items": 16, "indexes": list(range(16)), "core": ["heading", "text"]}},
+        ],
+    }
+
+    output = service._markdown(session)
+    handle = re.search(r"\[(x\d+);items:16;shown:12\]", output).group(1)
+    selected = run(service.resolve(session.id, session.page.id, [f"{handle}(5,2)"]))
+    all_items = run(service.resolve(session.id, session.page.id, [f"{handle}(all)"]))
+
+    assert "Story 5" in selected and "Story 6" in selected and "Story 7" not in selected
+    assert "Story 0" in all_items and "Story 15" in all_items
+    run(service.close_all())
+
+
+def test_v2_scroll_resolve_advances_revision_and_returns_new_viewport_only():
+    class ScrollBrowser(FakeV2Browser):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.scrolled = False
+
+        async def scroll_viewport(self, *, screens=1):
+            self.scrolled = True
+            return {"before": 0, "after": 600, "height": 1800, "viewport": 600, "moved": True, "at_end": False}
+
+        async def content_geometry(self, *, viewport_only=False, max_nodes=2000):
+            first_state, second_state = ("above_viewport", "visible") if self.scrolled else ("visible", "below_viewport")
+            return {"tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 1800], "children": [
+                {"tag": "h2", "sourceTag": "h2", "text": "First viewport", "state": first_state, "rect": [0, 100, 600, 40], "children": []},
+                {"tag": "h2", "sourceTag": "h2", "text": "Second viewport", "state": second_state, "rect": [0, 700, 600, 40], "children": []},
+            ]}
+
+    service = V2SessionService(browser_factory=ScrollBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, initial = run(service.create(url="https://example.test"))
+    old_page_id = session.page.id
+    output = run(service.resolve(session.id, old_page_id, ["scroll"]))
+
+    assert "Continue [scroll]" in initial
+    assert session.page.id == "p2" and session.revision == 2
+    assert "Second viewport" in output and "First viewport" not in output
+    assert "Continue [scroll]" in output
+    run(service.close_all())

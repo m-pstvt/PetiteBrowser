@@ -58,11 +58,13 @@ means the action is not offered as visible; it may still be represented by an
 expandable or unavailable handle with a reason.
 
 Only the initial viewport is returned by default. Content below it is retained
-in the page model as deferred content, not discarded. This avoids arbitrary
-scrolling and keeps initial responses bounded. Emit at most one
+in the page model as deferred content, not discarded. This keeps initial
+responses bounded. Emit at most one
 `## Below viewport [BV]` section containing a short outline of meaningful
-offscreen sections; never suffix every offscreen node with `[BV]`. The stored
-offscreen body remains searchable without being included initially.
+offscreen sections with `xN` handles; never suffix every offscreen node with
+`[BV]`. The stored offscreen body remains searchable and resolvable without
+being included initially. Also offer one `[scroll]` continuation for pages
+whose lazy or virtualized content requires a real viewport advance.
 
 ### 3.1 Transient overlays
 
@@ -222,7 +224,7 @@ numbers, dates, measurements, handles, or phrases shorter than three words.
 - Shared: Free delivery
 - Trail shoes · £90 [l4]
 
-[expand:x1; remaining:47]
+[x1;items:48;shown:1]
 ```
 
 ### 5.3 Media
@@ -261,7 +263,7 @@ submitted.
 | `GET /v2/pages/{page_id}/expand/{handle_id}` | Fetch deferred section, item, disclosure, or list content. |
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
 | `GET /v2/pages/{page_id}/search` | Search the complete stored page model, including offscreen text and metadata. |
-| `POST /v2/pages/{page_id}/resolve` | Resolve 1–20 text, link, media, or control handles in one Markdown response. |
+| `POST /v2/pages/{page_id}/resolve` | Resolve text/link/media/control handles, `xN` deferred content, or one `scroll` action. |
 | `GET /v2/pages/{page_id}/media/{media_id}` | Fetch one media asset's metadata. |
 | `POST /v2/pages/{page_id}/links/{link_id}/follow` | Follow a registered visible link. |
 | `POST /v2/pages/{page_id}/controls/{control_id}/expand` | Expand a rendered disclosure, then return a new revision. |
@@ -291,7 +293,7 @@ More navigation [n1]
 
 - Trail shoes — £90 [item:i1] [link:l1 View]
 
-[expand:x2; remaining:47]
+[x2;items:48;shown:1]
 
 ---
 Media: [m1] [m2] [m3]
@@ -301,13 +303,17 @@ The heading nesting and item bullets communicate the semantic tree. Consumers
 use handles and containment, not the position of sibling blocks, to interpret
 it.
 
-### 6.2 Expand deferred content
+### 6.2 Resolve deferred content
 
-`GET /v2/pages/p1/expand/x2?offset=1&limit=10`
+`POST /v2/pages/p1/resolve` with `{"ids":["x2(1,10)"]}`
 
 Returns only the requested object's direct content in Markdown. Its opening
-line carries its compact handle, parent handle, and range; a continuation uses
-`[expand:x1; next:11]`. It must preserve item-local fields and actions.
+line carries its compact handle and range. `x2` returns the next default slice,
+`x2(index,count)` uses a zero-based absolute item index, and `x2(all)` returns
+all stored items. It must preserve item-local fields and actions. Resolve
+`{"ids":["scroll"]}` alone to advance one live viewport; a successful scroll
+creates a new page revision and returns only the newly visible semantic band.
+The legacy paginated `GET /expand/{handle_id}` remains available.
 
 ### 6.3 Read long text
 

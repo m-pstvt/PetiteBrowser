@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, tN/text, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, tN/text, xN(deferred), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
@@ -147,13 +147,16 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
-        resolve_ids = selection[2:].split() if selection.startswith("r ") else []
-        if api_version == 2 and resolve_ids and all(re.fullmatch(r"[ltmb]\d+", handle_id) for handle_id in resolve_ids):
+        resolve_ids = selection[2:].split() if selection.startswith("r ") else (["scroll"] if selection == "scroll" else [])
+        resolve_pattern = r"(?:[ltmb]\d+|x\d+(?:\((?:all|\d+,\d+)\))?|scroll)"
+        if api_version == 2 and resolve_ids and all(re.fullmatch(resolve_pattern, handle_id) for handle_id in resolve_ids):
             print(f"Resolving {' '.join(resolve_ids)} through the API…", flush=True)
             try:
                 output, headers = await asyncio.to_thread(
                     _post, f"{prefix}/pages/{page_id}/resolve", payload={"ids": resolve_ids}, headers={"X-Session-Id": session_id}
                 )
+                if "x-page-id" in headers:
+                    page_id = headers["x-page-id"]
             except RuntimeError as error:
                 print(error)
             continue
@@ -169,8 +172,9 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
-        if not re.fullmatch(r"[lbnx tmf]\d+".replace(" ", ""), selection):
-            print("Enter lN, nN, iN [iN…], bN, tN, rN [rN…], s words, fm, fh, or q.", flush=True)
+        if not (re.fullmatch(r"[lbnx tmf]\d+".replace(" ", ""), selection)
+                or re.fullmatch(r"x\d+\((?:all|\d+,\d+)\)", selection)):
+            print("Enter lN, nN, iN [iN…], bN, tN, xN, xN(index,count), xN(all), scroll, r IDs, s words, fm, fh, or q.", flush=True)
             continue
         kind = selection[0]
         action = {"l": "Following", "n": "Opening", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]
@@ -187,7 +191,9 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             elif kind == "n":
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/navigation/{selection}", headers=request_headers)
             elif kind == "x":
-                output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/expand/{selection}", headers=request_headers)
+                output, headers = await asyncio.to_thread(
+                    _post, f"{prefix}/pages/{page_id}/resolve", payload={"ids": [selection]}, headers=request_headers
+                )
             elif kind == "t":
                 if api_version == 2:
                     output, headers = await asyncio.to_thread(
