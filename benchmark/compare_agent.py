@@ -31,10 +31,19 @@ def provider_cost(usage_by_call: list[dict[str, Any]]) -> float | None:
     return round(sum(float(cost) for cost in costs), 10) if costs else None
 
 
-def fetch_jina(url: str, *, timeout: int, max_chars: int) -> tuple[str, str, bool]:
+def fetch_jina(
+    url: str,
+    *,
+    timeout: int,
+    max_chars: int,
+    api_key: str | None = None,
+) -> tuple[str, str, bool]:
     """Fetch Jina Reader Markdown, applying a recorded safety cap."""
     jina_url = f"https://r.jina.ai/{url}"
-    body, _ = http_request("GET", jina_url, headers={"Accept": "text/plain"}, timeout=timeout)
+    headers = {"Accept": "text/plain"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    body, _ = http_request("GET", jina_url, headers=headers, timeout=timeout)
     if len(body) <= max_chars:
         return body, jina_url, False
     marker = f"\n\n[truncated by benchmark at {max_chars} characters]"
@@ -110,10 +119,16 @@ def main() -> int:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         parser.error("set OPENROUTER_API_KEY in the environment")
+    jina_key = os.environ.get("JINA_API_KEY")
+    if not jina_key:
+        parser.error("set JINA_API_KEY in the environment")
 
     guide = (ROOT / "llm.md").read_text(encoding="utf-8")
     jina_markdown, jina_url, jina_truncated = fetch_jina(
-        args.url, timeout=args.jina_timeout, max_chars=args.max_jina_chars
+        args.url,
+        timeout=args.jina_timeout,
+        max_chars=args.max_jina_chars,
+        api_key=jina_key,
     )
     client = OpenRouterClient(api_key=key, model=args.model, timeout=args.request_timeout)
 

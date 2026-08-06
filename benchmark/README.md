@@ -92,6 +92,7 @@ Markdown from Jina Reader (`https://r.jina.ai/{URL}`):
 
 ```bash
 export OPENROUTER_API_KEY='your-key'
+export JINA_API_KEY='your-jina-key'
 .venv/bin/python benchmark/compare_agent.py \
   'https://www.dunelm.com/search?q=coffee+table' \
   'Find the dimensions and price for the Fulton coffee table'
