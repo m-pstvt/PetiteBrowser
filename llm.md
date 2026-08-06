@@ -25,6 +25,7 @@ with a compact legend and may contain these scoped opaque handles:
 - `[bN]` — expandable disclosure, such as product details.
 - `[mN]` — media asset.
 - `[nN]` — deferred navigation tree (for example, a hidden mega-menu).
+- `[qN]` — site-search input. Submit a query to the site-search endpoint.
 - `[xN]` — deferred section/items. Resolve `xN`, zero-based `xN(index,count)`, or `xN(all)`.
 - `[scroll]` — resolve alone to advance one viewport.
 
@@ -75,6 +76,14 @@ Useful images appear in place as `alt text [mN]`; a linked image may also have
    ```text
    POST /v2/pages/{page_id}/resolve
    {"ids":["l31","t6","m4","x2(12,5)"]}
+   ```
+
+7. Use a displayed site-search handle with a query when the task requires a
+   new search on the current website:
+
+   ```text
+   POST /v2/pages/{page_id}/search/q1
+   {"query":"Fulton coffee table"}
    ```
 
 ## Rules of thumb

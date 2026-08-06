@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from .browser import Viewport
 from .sessions import SessionExpiredError, SessionService
-from .v2_service import V2ConfirmationRequiredError, V2SessionExpiredError, V2SessionService, V2_SESSION_TTL
+from .v2_service import V2ConfirmationRequiredError, V2SearchUnavailableError, V2SessionExpiredError, V2SessionService, V2_SESSION_TTL
 
 
 class ViewportInput(BaseModel):
@@ -43,6 +43,10 @@ class ItemQueryInput(BaseModel):
 
 class ResolveQueryInput(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=20)
+
+
+class SiteSearchInput(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
 
 
 def outline_markdown(result: dict) -> str:
@@ -359,6 +363,24 @@ def create_app(service: SessionService | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
         except ValueError as error:
             raise HTTPException(status_code=422, detail="[error:INVALID_RESOLVE_REQUEST]") from error
+
+    @app.post("/v2/pages/{page_id}/search/{search_id}", response_class=PlainTextResponse)
+    async def v2_site_search(page_id: str, search_id: str, payload: SiteSearchInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session, markdown = await request.app.state.v2_session_service.site_search(
+                x_session_id, page_id, search_id, payload.query
+            )
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except V2SearchUnavailableError as error:
+            code = str(error.args[0]) if error.args else "SEARCH_UNAVAILABLE"
+            status = 502 if code == "SEARCH_NO_RESULT_CHANGE" else 409
+            raise HTTPException(status_code=status, detail=f"[error:{code}]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SEARCH_QUERY]") from error
 
     @app.get("/v2/pages/{page_id}/search", response_class=PlainTextResponse)
     async def v2_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):

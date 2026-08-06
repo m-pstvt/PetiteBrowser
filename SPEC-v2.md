@@ -264,6 +264,7 @@ submitted.
 | `GET /v2/pages/{page_id}/text/{text_id}` | Fetch a word-range from deferred text. |
 | `GET /v2/pages/{page_id}/search` | Search the complete stored page model, including offscreen text and metadata. |
 | `POST /v2/pages/{page_id}/resolve` | Resolve text/link/media/control handles, `xN` deferred content, or one `scroll` action. |
+| `POST /v2/pages/{page_id}/search/{search_id}` | Submit a query through a displayed site-search control and return a new revision. |
 | `GET /v2/pages/{page_id}/media/{media_id}` | Fetch one media asset's metadata. |
 | `POST /v2/pages/{page_id}/links/{link_id}/follow` | Follow a registered visible link. |
 | `POST /v2/pages/{page_id}/controls/{control_id}/expand` | Expand a rendered disclosure, then return a new revision. |

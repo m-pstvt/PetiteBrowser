@@ -148,6 +148,10 @@ class V2SessionExpiredError(KeyError):
     pass
 
 
+class V2SearchUnavailableError(RuntimeError):
+    pass
+
+
 class V2ConfirmationRequiredError(RuntimeError):
     pass
 
@@ -185,6 +189,7 @@ class V2Page:
     navigation: dict[str, Any] = field(default_factory=dict)
     deferred: dict[str, dict[str, Any]] = field(default_factory=dict)
     deferred_keys: dict[str, str] = field(default_factory=dict)
+    searches: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -259,6 +264,10 @@ class V2SessionService:
         for form in await browser.visible_forms():
             form_id = f"f{len(forms) + 1}"
             forms[form_id] = {**form, "id": form_id, "values": {}}
+        searches: dict[str, dict[str, Any]] = {}
+        if hasattr(browser, "search_controls"):
+            for search_id, search in enumerate(await browser.search_controls(), start=1):
+                searches[f"q{search_id}"] = {**search, "id": f"q{search_id}"}
         current_link_ids: set[str] = set()
         for link in links:
             current_link_ids.add(self._register_link(session, link["href"], link["label"]))
@@ -452,7 +461,7 @@ class V2SessionService:
         return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media,
                       {link_id: session.stable_links[link_id] for link_id in current_link_ids},
                       {link_id: session.stable_link_labels.get(link_id, "") for link_id in current_link_ids}, text_handles,
-                      controls, forms, control_groups, page_map, geometry, navigation)
+                      controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches)
 
     def _markdown(self, session: V2Session) -> str:
         return self._projection_markdown(session)
@@ -491,6 +500,29 @@ class V2SessionService:
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         final_url = await session.browser.navigate(target)
+        await session.browser.dismiss_transient_overlays()
+        await session.browser.hydrate_lazy_content()
+        session.revision += 1
+        session.page = await self._render(session, final_url)
+        return session, self._markdown(session)
+
+    async def site_search(self, session_id: str, page_id: str, search_id: str, query: str) -> tuple[V2Session, str]:
+        """Execute a registered site search and render its resulting page."""
+        session = await self.get(session_id, page_id)
+        query = " ".join((query or "").split())
+        if not query or len(query) > 300:
+            raise ValueError("INVALID_SEARCH_QUERY")
+        try:
+            control = session.page.searches[search_id]
+        except KeyError as error:
+            raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        try:
+            result = await session.browser.execute_search(control, query)
+        except Exception as error:
+            raise V2SearchUnavailableError("SEARCH_UNAVAILABLE") from error
+        if not result.get("changed"):
+            raise V2SearchUnavailableError("SEARCH_NO_RESULT_CHANGE")
+        final_url = result.get("url") or session.page.url
         await session.browser.dismiss_transient_overlays()
         await session.browser.hydrate_lazy_content()
         session.revision += 1
@@ -1468,7 +1500,7 @@ class V2SessionService:
 
         lines = ([f"## {fragment_title}", ""] if fragment_title else [
             f"# {session.page.title}", "",
-            "[legend: l link · t text · b expand · m media · n navigation · x deferred · scroll next viewport]",
+            "[legend: l link · t text · b expand · m media · n navigation · q site search · x deferred · scroll next viewport]",
             f"[session:{session.id}]", f"[page:{session.page.id}]", f"[revision:{session.revision}]", "",
         ])
         below_lines: list[tuple[int, str, str]] = []
@@ -1584,6 +1616,12 @@ class V2SessionService:
         if session.page.navigation.get("items"):
             lines.append("More navigation [n1]")
         if top_routes or session.page.navigation.get("items"):
+            lines.append("")
+        if include_chrome and session.page.searches:
+            lines.append("Search: " + " · ".join(
+                f"{compact(search.get('label') or 'Site search')} [{search_id}]"
+                for search_id, search in session.page.searches.items()
+            ))
             lines.append("")
 
         def contextual_route_links(node: dict[str, Any], primary: str | None) -> list[str]:

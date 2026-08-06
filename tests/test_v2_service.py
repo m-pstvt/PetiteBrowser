@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 import asyncio
 import re
+import pytest
 
 from petite_browser.v2_service import V2SessionService, _factor_repeated_phrases
 
@@ -82,6 +83,9 @@ class FakeV2Browser:
     async def visible_forms(self):
         return []
 
+    async def search_controls(self):
+        return []
+
     async def close(self):
         self.closed = True
 
@@ -107,6 +111,55 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "[media:m1]" not in output
     assert "application/json" not in output
     assert session.browser.hydrations == 1
+    run(service.close_all())
+
+
+def test_v2_site_search_exposes_q_handle_and_returns_new_revision():
+    class SearchBrowser(FakeV2Browser):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.query = ""
+
+        async def search_controls(self):
+            return [{
+                "label": "Search products", "field_selector": "[data-search-field]",
+                "submit_selector": "[data-search-submit]", "opener_selector": "",
+                "form_selector": "[data-search-form]", "submit_mode": "button", "confidence": 0.95,
+            }]
+
+        async def execute_search(self, control, query):
+            assert control["field_selector"] == "[data-search-field]"
+            self.query = query
+            return {"url": f"https://example.test/search?q={query.replace(' ', '+')}", "changed": True}
+
+        async def title(self):
+            return f"Results for {self.query}" if self.query else "Products"
+
+        async def visible_content_atoms(self):
+            return [{"tag": "h1", "level": 1, "text": f"Results for {self.query}" if self.query else "Products"}]
+
+    service = V2SessionService(browser_factory=SearchBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, output = run(service.create(url="https://example.test"))
+    assert "Search: Search products [q1]" in output
+
+    page_id = session.page.id
+    session, searched = run(service.site_search(session.id, page_id, "q1", "Coffee Table"))
+
+    assert session.page.id == "p2"
+    assert session.page.url.endswith("q=Coffee+Table")
+    assert "# Results for Coffee Table" in searched
+    run(service.close_all())
+
+
+def test_v2_site_search_rejects_invalid_query_without_revision_change():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.searches["q1"] = {"id": "q1", "label": "Search", "field_selector": "x"}
+    page_id = session.page.id
+
+    with pytest.raises(ValueError, match="INVALID_SEARCH_QUERY"):
+        run(service.site_search(session.id, page_id, "q1", "   "))
+    assert session.page.id == page_id and session.revision == 1
     run(service.close_all())
 
 

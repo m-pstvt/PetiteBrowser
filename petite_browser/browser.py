@@ -351,6 +351,128 @@ class BrowserSession:
             });
         }""")
 
+    async def search_controls(self) -> list[dict[str, Any]]:
+        """Find high-confidence rendered site-search inputs.
+
+        This deliberately returns private selectors for the session service;
+        they are never serialized into the LLM response.
+        """
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        return await self.page.evaluate(r"""() => {
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const visible = element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'
+                    && box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight
+                    && box.right > 0 && box.left < innerWidth;
+            };
+            const hidden = element => {
+                const style = getComputedStyle(element);
+                const box = element.getBoundingClientRect();
+                return style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
+                    || !box.width || !box.height || element.closest('[aria-hidden="true"]');
+            };
+            const excluded = element => {
+                const context = [element, element.form, element.closest('[role], [class], [id], fieldset')]
+                    .filter(Boolean).map(node => `${node.getAttribute?.('role') || ''} ${node.getAttribute?.('class') || ''} ${node.getAttribute?.('id') || ''} ${node.getAttribute?.('aria-label') || ''}`).join(' ');
+                return /newsletter|subscribe|login|register|account|checkout|payment|comment|filter|facet|sort/i.test(context);
+            };
+            const candidates = [];
+            const fields = [...document.querySelectorAll('input:not([type="hidden"]):not([disabled]), textarea:not([disabled])')];
+            fields.forEach((field, index) => {
+                const type = (field.getAttribute('type') || field.tagName.toLowerCase()).toLowerCase();
+                if (!['search', 'text', 'textarea'].includes(type) || excluded(field)) return;
+                const form = field.closest('form');
+                const label = clean(field.getAttribute('aria-label') || field.labels?.[0]?.innerText || '');
+                const placeholder = clean(field.getAttribute('placeholder') || '');
+                const name = clean(field.getAttribute('name') || '').toLowerCase();
+                const role = clean(field.getAttribute('role') || '').toLowerCase();
+                const formText = clean(form?.getAttribute('aria-label') || form?.querySelector('legend')?.innerText || '');
+                const action = form?.getAttribute('action') || '';
+                let score = 0;
+                if (type === 'search') score += .45;
+                if (role === 'searchbox') score += .45;
+                if (form?.getAttribute('role') === 'search' || field.closest('[role="search"]')) score += .35;
+                if (/search|find|query/i.test(action)) score += .25;
+                if (/search|find/i.test(`${label} ${placeholder} ${formText}`)) score += .25;
+                if (/^(q|query|search|term|keyword)$/i.test(name)) score += .20;
+                if (/email|tel|phone|date|number|password/i.test(type)) return;
+                const buttons = form ? [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')] : [];
+                const submit = buttons.find(button => /search|find|go/i.test(clean(button.innerText || button.value || button.getAttribute('aria-label'))));
+                if (submit) score += .20;
+                const isVisible = visible(field);
+                let opener = null;
+                if (!isVisible) {
+                    const id = field.id;
+                    if (id) opener = document.querySelector(`[aria-controls="${CSS.escape(id)}"]`);
+                    if (!opener) opener = field.closest('details')?.querySelector('summary');
+                    if (!opener || !visible(opener)) return;
+                }
+                if (score < .65) return;
+                const key = `pb-search-${index}`;
+                field.setAttribute('data-petite-browser-search-field', key);
+                if (form) form.setAttribute('data-petite-browser-search-form', key);
+                if (submit) submit.setAttribute('data-petite-browser-search-submit', key);
+                if (opener) opener.setAttribute('data-petite-browser-search-opener', key);
+                const displayLabel = clean(label || formText || placeholder || 'Site search');
+                candidates.push({
+                    label: displayLabel.length > 80 ? displayLabel.slice(0, 80) : displayLabel,
+                    field_selector: `[data-petite-browser-search-field="${key}"]`,
+                    submit_selector: submit ? `[data-petite-browser-search-submit="${key}"]` : '',
+                    opener_selector: opener ? `[data-petite-browser-search-opener="${key}"]` : '',
+                    form_selector: form ? `[data-petite-browser-search-form="${key}"]` : '',
+                    submit_mode: submit ? 'button' : (form ? 'form' : 'enter'),
+                    confidence: Math.min(1, Math.round(score * 100) / 100),
+                    visible: isVisible,
+                });
+            });
+            candidates.sort((left, right) => right.confidence - left.confidence || Number(right.visible) - Number(left.visible));
+            const result = [];
+            const seen = new Set();
+            for (const candidate of candidates) {
+                const key = `${candidate.form_selector}|${candidate.label}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                result.push(candidate);
+                if (result.length >= 3) break;
+            }
+            return result;
+        }""")
+
+    async def execute_search(self, control: dict[str, Any], query: str) -> dict[str, Any]:
+        """Fill and submit one registered site-search control."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        field = self.page.locator(control["field_selector"]).first
+        if control.get("opener_selector"):
+            opener = self.page.locator(control["opener_selector"]).first
+            if not await opener.is_visible():
+                raise RuntimeError("search opener is unavailable")
+            await opener.click(timeout=5_000)
+            await self.page.wait_for_timeout(100)
+        if not await field.is_visible():
+            raise RuntimeError("search field is unavailable")
+        before_url = self.page.url
+        before_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
+        await field.fill(query)
+        submit_selector = control.get("submit_selector")
+        if submit_selector:
+            submit = self.page.locator(submit_selector).first
+            if await submit.is_visible() and await submit.is_enabled():
+                await submit.click(timeout=10_000)
+            else:
+                await field.press("Enter")
+        elif control.get("submit_mode") == "form":
+            await field.press("Enter")
+        else:
+            await field.press("Enter")
+        await self.page.wait_for_timeout(500)
+        after_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
+        after_url = self.page.url
+        return {"url": after_url, "changed": after_url != before_url or after_text != before_text}
+
     async def set_form_values(self, fields: list[dict[str, Any]], values: dict[str, Any]) -> None:
         if self.page is None:
             raise RuntimeError("browser session is not open")
