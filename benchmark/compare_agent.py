@@ -124,49 +124,61 @@ def main() -> int:
         parser.error("set JINA_API_KEY in the environment")
 
     guide = (ROOT / "llm.md").read_text(encoding="utf-8")
-    jina_markdown, jina_url, jina_truncated = fetch_jina(
-        args.url,
-        timeout=args.jina_timeout,
-        max_chars=args.max_jina_chars,
-        api_key=jina_key,
-    )
+    try:
+        jina_markdown, jina_url, jina_truncated = fetch_jina(
+            args.url,
+            timeout=args.jina_timeout,
+            max_chars=args.max_jina_chars,
+            api_key=jina_key,
+        )
+    except RuntimeError as exc:
+        raise SystemExit(f"Jina Reader request failed: {exc}") from exc
     client = OpenRouterClient(api_key=key, model=args.model, timeout=args.request_timeout)
 
-    petite = PetiteTool(args.server, args.url)
     try:
-        petite_result = run_agent(
-            client,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        guide
-                        + "\n\n## Current task\n"
-                        + args.task
-                        + "\n\nUse petite_browser for live-page retrieval. Do not answer until the task is supported by page evidence."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"Open URL: {args.url}\n\nInitial page map:\n{petite.initial_page}",
-                },
-            ],
-            tools=[PETITE_TOOL],
-            executors={"petite_browser": petite.execute},
-            max_steps=args.max_steps,
-        )
+        petite = PetiteTool(args.server, args.url)
+    except RuntimeError as exc:
+        raise SystemExit(f"Petite Browser session failed: {exc}") from exc
+    try:
+        try:
+            petite_result = run_agent(
+                client,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            guide
+                            + "\n\n## Current task\n"
+                            + args.task
+                            + "\n\nUse petite_browser for live-page retrieval. Do not answer until the task is supported by page evidence."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Open URL: {args.url}\n\nInitial page map:\n{petite.initial_page}",
+                    },
+                ],
+                tools=[PETITE_TOOL],
+                executors={"petite_browser": petite.execute},
+                max_steps=args.max_steps,
+            )
+        except RuntimeError as exc:
+            raise SystemExit(f"OpenRouter request during Petite run failed: {exc}") from exc
     finally:
         petite.close()
     petite_result["initial_content_characters"] = len(petite.initial_page)
     petite_result["provider_cost"] = provider_cost(petite_result["usage_by_call"])
 
-    jina_result = run_jina_control(
-        client,
-        guide=guide,
-        url=args.url,
-        task=args.task,
-        jina_markdown=jina_markdown,
-    )
+    try:
+        jina_result = run_jina_control(
+            client,
+            guide=guide,
+            url=args.url,
+            task=args.task,
+            jina_markdown=jina_markdown,
+        )
+    except RuntimeError as exc:
+        raise SystemExit(f"OpenRouter request for Jina control failed: {exc}") from exc
     petite_tokens = petite_result["usage"]["total_tokens"]
     jina_tokens = jina_result["usage"]["total_tokens"]
     savings = None if jina_tokens == 0 else round((1 - petite_tokens / jina_tokens) * 100, 2)
