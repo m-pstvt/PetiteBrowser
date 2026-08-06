@@ -224,7 +224,7 @@ numbers, dates, measurements, handles, or phrases shorter than three words.
 - Shared: Free delivery
 - Trail shoes · £90 [l4]
 
-[x1;items:48;shown:1]
+[x1;items:48]
 ```
 
 ### 5.3 Media
@@ -293,7 +293,7 @@ More navigation [n1]
 
 - Trail shoes — £90 [item:i1] [link:l1 View]
 
-[x2;items:48;shown:1]
+[x2;items:48]
 
 ---
 Media: [m1] [m2] [m3]

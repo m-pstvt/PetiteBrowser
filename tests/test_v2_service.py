@@ -328,6 +328,39 @@ def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
     run(service.close_all())
 
 
+def test_v2_deferred_table_rows_have_resolvable_x_ranges_without_shown_metadata():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    rows = []
+    for index in range(15):
+        rows.append({
+            "tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, index * 30, 400, 30], "children": [
+                {"tag": "th", "sourceTag": "th", "text": f"Year {index}", "state": "visible", "rect": [0, index * 30, 100, 30], "children": []},
+                {"tag": "td", "sourceTag": "td", "text": f"Film {index}", "state": "visible", "rect": [100, index * 30, 300, 30], "children": []},
+            ],
+        })
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 600], "children": [
+            {"tag": "table", "sourceTag": "table", "state": "visible", "rect": [0, 0, 400, 450], "children": [
+                {"tag": "tbody", "sourceTag": "tbody", "state": "visible", "rect": [0, 0, 400, 450], "children": rows},
+            ]},
+        ],
+    }
+
+    output = service._markdown(session)
+    handle = re.search(r"3 more rows \[(x\d+);items:15\]", output).group(1)
+    default = run(service.resolve(session.id, session.page.id, [handle]))
+    selected = run(service.resolve(session.id, session.page.id, [f"{handle}(13,1)"]))
+    all_rows = run(service.resolve(session.id, session.page.id, [f"{handle}(all)"]))
+
+    assert "shown:" not in output
+    assert "Year 12: Film 12" in default and "Year 14: Film 14" in default
+    assert "Year 13: Film 13" in selected and "Year 12" not in selected
+    assert "Year 0: Film 0" in all_rows and "Year 14: Film 14" in all_rows
+    run(service.close_all())
+
+
 def test_v2_service_control_returns_disclosure_content():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))
@@ -976,7 +1009,7 @@ def test_v2_deferred_repeat_resolves_selected_range_and_all_items():
     }
 
     output = service._markdown(session)
-    handle = re.search(r"\[(x\d+);items:16;shown:12\]", output).group(1)
+    handle = re.search(r"\[(x\d+);items:16\]", output).group(1)
     selected = run(service.resolve(session.id, session.page.id, [f"{handle}(5,2)"]))
     all_items = run(service.resolve(session.id, session.page.id, [f"{handle}(all)"]))
 

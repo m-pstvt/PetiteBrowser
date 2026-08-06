@@ -591,7 +591,7 @@ class V2SessionService:
                 include_chrome=False, max_items=100,
             )
 
-        members = payload.get("members", [])
+        members = payload.get("rows", []) if payload["kind"] == "table_rows" else payload.get("members", [])
         if selector == "all":
             start, count = 0, len(members)
         elif selector:
@@ -600,6 +600,16 @@ class V2SessionService:
             start, count = int(payload.get("shown", 0)), 10
         if count < 1 or (selector != "all" and count > 500) or start < 0 or start >= len(members):
             raise ValueError("deferred range must address 1-500 existing items")
+        if payload["kind"] == "table_rows":
+            selected_rows = members[start:start + count]
+            end = start + len(selected_rows)
+            lines = [f"## {label} [{handle_id};items:{start}-{end - 1}/{len(members)}]", ""]
+            for row in selected_rows:
+                if len(row) > 1:
+                    lines.append(f"- {row[0]}: {' · '.join(row[1:])}")
+                elif row:
+                    lines.append(f"- {row[0]}")
+            return "\n".join(lines).rstrip() + "\n"
         selected = [self._visible_geometry(member) for member in members[start:start + count]]
         root = {
             "tag": "section", "sourceTag": "section", "label": "", "text": "", "state": "visible",
@@ -1670,7 +1680,7 @@ class V2SessionService:
                 })
                 lines.append(
                     f"{'  ' * (depth + 1)}- {remaining} more items "
-                    f"[{handle_id};items:{len(members)};shown:{min(limit, len(members))}]"
+                    f"[{handle_id};items:{len(members)}]"
                 )
 
         def emit_children(node: dict[str, Any], depth: int) -> None:
@@ -1798,7 +1808,15 @@ class V2SessionService:
                         else:
                             lines.append(f"{'  ' * (depth + 1)}- {row[0]}")
                     if len(rendered_rows) > 12:
-                        lines.append(f"{'  ' * (depth + 1)}- {len(rendered_rows) - 12} more rows [deferred]")
+                        rect_key = ",".join(str(value) for value in (node.get("rect") or []))
+                        handle_id = register_deferred(f"table:{rect_key}", {
+                            "kind": "table_rows", "label": "Quick facts" if quick_facts else "Table",
+                            "rows": rendered_rows, "shown": 12,
+                        })
+                        lines.append(
+                            f"{'  ' * (depth + 1)}- {len(rendered_rows) - 12} more rows "
+                            f"[{handle_id};items:{len(rendered_rows)}]"
+                        )
                     table_values = [value for row in rendered_rows for value in row]
                     for image_value in image_tokens(node, table_values, include_links=True)[:6]:
                         lines.append(f"{'  ' * (depth + 1)}- {image_value}")
