@@ -1468,6 +1468,21 @@ class V2SessionService:
             })
             return promoted
 
+        def has_nested_repeat(node: dict[str, Any]) -> bool:
+            """Whether a candidate member contains a more specific repeat.
+
+            Carousel shells sometimes get bucketed together with their slide
+            controls. If a member already contains a product/card repeat, the
+            outer link strip is only a wrapper and must not consume that
+            repeat or its sibling controls.
+            """
+            for child in node.get("children", []):
+                if child.get("repeat") or child.get("repeats"):
+                    return True
+                if has_nested_repeat(child):
+                    return True
+            return False
+
         def usable_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
             browser_repeats = node.get("repeats")
             if not isinstance(browser_repeats, list):
@@ -1499,6 +1514,12 @@ class V2SessionService:
                     and linked_members / max(1, len(semantic_members)) >= 0.75
                     and not {"image", "price", "long_text"} & core
                 )
+                if link_strip and any(has_nested_repeat(member) for member in semantic_members):
+                    # Keep the nested content repeat in place. Treating the
+                    # carousel shell as a link strip merges every slide's
+                    # descendants and can absorb a separate CTA such as
+                    # “Value for every room”.
+                    continue
                 pattern_repeat = candidate in fallback_repeats.get(id(node), [])
                 if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core and not link_strip:
                     continue
@@ -1682,6 +1703,44 @@ class V2SessionService:
         def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
             lines.append(f"{'  ' * depth}- {compact(control['label'])} [{control_id}]")
 
+        def dedupe_repeat_values(values: list[str]) -> list[str]:
+            """Collapse accessible parent/child copies within one item."""
+            result: list[tuple[str, str]] = []
+            for raw_value in values:
+                value = " ".join(raw_value.split())
+                if not value:
+                    continue
+                # A card's accessible name is often repeated around its
+                # visible child text: ``Name £9. Name £9`` or
+                # ``Name £9. Name``. Preserve the richer fragment once.
+                fragments = [fragment.strip() for fragment in re.split(r"(?:·|\.\s+)", value) if fragment.strip()]
+                if len(fragments) >= 2:
+                    normalized_fragments = [comparable(fragment) for fragment in fragments]
+                    if all(
+                        left == right or left in right or right in left
+                        for index, left in enumerate(normalized_fragments)
+                        for right in normalized_fragments[index + 1:]
+                    ):
+                        value = max(fragments, key=len)
+                normalized = comparable(value)
+                if not normalized:
+                    continue
+                replaced = False
+                for index, (existing, existing_normalized) in enumerate(result):
+                    if normalized == existing_normalized:
+                        replaced = True
+                        break
+                    if normalized in existing_normalized:
+                        replaced = True
+                        break
+                    if existing_normalized in normalized:
+                        result[index] = (value, normalized)
+                        replaced = True
+                        break
+                if not replaced:
+                    result.append((value, normalized))
+            return [value for value, _ in result]
+
         def emit_repeat(node: dict[str, Any], repeat: dict[str, Any], depth: int) -> None:
             kind = repeat.get("kind")
             core = ",".join(repeat.get("core", [])) or "text"
@@ -1720,6 +1779,7 @@ class V2SessionService:
                         compact(value) for value in local_values(child)
                         if comparable(value) not in common_values
                     ]
+                    values = dedupe_repeat_values(values)
                     detailed_visible += int(primary)
                 else:
                     title = item_title(child)

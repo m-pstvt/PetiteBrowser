@@ -828,6 +828,44 @@ def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
     run(service.close_all())
 
 
+def test_v2_carousel_shell_keeps_nested_cards_and_sibling_cta_separate():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    cards = []
+    for index, title in enumerate(("Evelyn folding desk £30", "Dottie duvet £9", "Food containers £2.50")):
+        link_id = f"l{index + 1}"
+        session.page.links[link_id] = f"https://example.test/product/{index}"
+        session.page.link_labels[link_id] = title
+        cards.append({
+            "tag": "group", "sourceTag": "group", "text": title, "state": "visible",
+            "rect": [index * 120, 0, 110, 100], "link_id": link_id, "children": [],
+        })
+    nested = {
+        "tag": "group", "sourceTag": "group", "state": "visible", "rect": [0, 40, 400, 120],
+        "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["price", "image"], "kind": "content"},
+        "children": cards,
+    }
+    session.page.geometry = {
+        "tag": "group", "sourceTag": "group", "text": "", "state": "visible", "rect": [0, 0, 800, 300],
+        "repeat": {"items": 3, "indexes": [0, 1, 2], "core": ["heading", "text"], "kind": "link_strip"},
+        "children": [
+            {"tag": "h2", "sourceTag": "h2", "text": "Top picks at great prices", "state": "visible", "rect": [0, 0, 300, 30], "children": []},
+            {"tag": "section", "sourceTag": "section", "text": "", "state": "visible", "rect": [0, 35, 400, 140], "children": [nested]},
+            {"tag": "a", "sourceTag": "a", "text": "Value for every room", "link_id": "l4", "state": "visible", "rect": [0, 190, 180, 30], "children": []},
+        ],
+    }
+    session.page.links["l4"] = "https://example.test/value"
+    session.page.link_labels["l4"] = "Value for every room"
+
+    output = service._markdown(session)
+
+    assert "Repeated links [strip; items:3; fields:heading,text]" not in output
+    assert "Repeated items [block; items:3" in output
+    assert "Evelyn folding desk" in output
+    assert "Value for every room [l4]" in output
+    run(service.close_all())
+
+
 def test_v2_repeating_carousel_diffs_template_and_uses_accessible_product_titles():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))
