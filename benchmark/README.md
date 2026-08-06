@@ -87,6 +87,21 @@ Useful options are `--max-steps`, `--request-timeout`, `--server`, and
 Only one key is needed. Using the same model and key makes the comparison more
 controlled; the script separates the two arms in its own log.
 
+To compare the same OpenRouter model against a control call that receives the
+Markdown from Jina Reader (`https://r.jina.ai/{URL}`):
+
+```bash
+export OPENROUTER_API_KEY='your-key'
+.venv/bin/python benchmark/compare_agent.py \
+  'https://www.dunelm.com/search?q=coffee+table' \
+  'Find the dimensions and price for the Fulton coffee table'
+```
+
+This prints both answers and token/cost totals, and appends full metadata to
+`benchmark/compare-agent-results.jsonl`. Use `--model` for a specific model,
+`--max-jina-chars` to cap unusually large Reader responses, or `--output` to
+choose another log file.
+
 To check the key and model independently before benchmarking:
 
 ```bash
