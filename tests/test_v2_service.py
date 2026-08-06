@@ -381,6 +381,32 @@ def test_v2_projection_formats_fact_tables_and_ignores_citation_fragments():
     run(service.close_all())
 
 
+def test_v2_projection_does_not_count_column_header_as_data_row():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    def cell(tag, text, x):
+        return {"tag": tag, "sourceTag": tag, "text": text, "state": "visible", "rect": [x, 0, 100, 30], "children": []}
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 300], "children": [
+            {"tag": "table", "sourceTag": "table", "state": "visible", "rect": [0, 0, 400, 120], "children": [
+                {"tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, 0, 400, 30], "children": [
+                    cell("th", "Year", 0), cell("th", "Title", 100), cell("th", "Song", 200),
+                ]},
+                {"tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, 30, 400, 30], "children": [
+                    cell("td", "1999", 0), cell("td", "Hello Brother", 100), cell("td", "Chaandi Ke Daal Par", 200),
+                ]},
+            ]},
+        ],
+    }
+
+    output = service._markdown(session)
+
+    assert "- Quick facts [columns:Year,Title,Song]" in output
+    assert "Year: Title" not in output
+    assert "1999: Hello Brother · Chaandi Ke Daal Par" in output
+    run(service.close_all())
+
+
 def test_v2_deferred_table_rows_have_resolvable_x_ranges_without_shown_metadata():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))
