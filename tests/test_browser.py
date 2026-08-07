@@ -123,3 +123,68 @@ def test_rejects_invalid_viewports_and_urls():
     run(session.open(playwright=playwright))
     with pytest.raises(ValueError, match="http"):
         run(session.navigate("file:///etc/passwd"))
+
+
+class SearchLocator:
+    def __init__(self, *, visible=False):
+        self.visible = visible
+        self.scrolled = False
+        self.filled = None
+        self.pressed = None
+        self.clicked = False
+
+    @property
+    def first(self):
+        return self
+
+    async def is_visible(self):
+        return self.visible
+
+    async def scroll_into_view_if_needed(self, *, timeout):
+        self.scrolled = True
+        self.visible = True
+
+    async def fill(self, value):
+        self.filled = value
+
+    async def press(self, value):
+        self.pressed = value
+
+    async def is_enabled(self):
+        return True
+
+    async def click(self, *, timeout):
+        self.clicked = True
+
+
+class SearchPage(FakePage):
+    def __init__(self):
+        super().__init__()
+        self.field = SearchLocator(visible=False)
+
+    def locator(self, selector):
+        return self.field
+
+    async def evaluate(self, script):
+        return ""
+
+    async def wait_for_timeout(self, delay):
+        return None
+
+
+def test_execute_search_restores_an_offscreen_registered_field():
+    session = BrowserSession()
+    page = SearchPage()
+    session.page = page
+
+    result = run(session.execute_search({
+        "field_selector": "[data-search-field]",
+        "submit_selector": "",
+        "opener_selector": "",
+        "label": "Wikipedia search",
+    }, "Stonehenge"))
+
+    assert result["changed"] is False
+    assert page.field.scrolled is True
+    assert page.field.filled == "Stonehenge"
+    assert page.field.pressed == "Enter"

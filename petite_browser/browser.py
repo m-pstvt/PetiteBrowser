@@ -442,18 +442,67 @@ class BrowserSession:
         }""")
 
     async def execute_search(self, control: dict[str, Any], query: str) -> dict[str, Any]:
-        """Fill and submit one registered site-search control."""
+        """Fill and submit one registered site-search control.
+
+        Search handles may be introduced in a header and used after the page
+        has been scrolled away from it. Restore the control's visibility before
+        deciding that the handle is unavailable.
+        """
         if self.page is None:
             raise RuntimeError("browser session is not open")
+
+        async def reveal(locator: Any) -> bool:
+            try:
+                if await locator.is_visible():
+                    return True
+            except Exception:
+                return False
+            try:
+                await locator.scroll_into_view_if_needed(timeout=5_000)
+                await self.page.wait_for_timeout(100)
+                if await locator.is_visible():
+                    return True
+            except Exception:
+                pass
+            # Responsive headers often hide their search field when scrolled.
+            # Returning to the top lets the original field or its opener render.
+            try:
+                await self.page.evaluate("window.scrollTo(0, 0)")
+                await self.page.wait_for_timeout(100)
+                return await locator.is_visible()
+            except Exception:
+                return False
+
         field = self.page.locator(control["field_selector"]).first
-        if control.get("opener_selector"):
-            opener = self.page.locator(control["opener_selector"]).first
-            if not await opener.is_visible():
-                raise RuntimeError("search opener is unavailable")
-            await opener.click(timeout=5_000)
-            await self.page.wait_for_timeout(100)
-        if not await field.is_visible():
-            raise RuntimeError("search field is unavailable")
+        opener_selector = control.get("opener_selector") or ""
+        if opener_selector:
+            opener = self.page.locator(opener_selector).first
+            if await reveal(opener):
+                await opener.click(timeout=5_000)
+                await self.page.wait_for_timeout(100)
+        if not await reveal(field):
+            # The header may have been rebuilt while scrolling. Rediscover the
+            # visible search control after returning to the top, preserving the
+            # original handle's label when possible.
+            try:
+                candidates = await self.search_controls()
+            except Exception:
+                candidates = []
+            label = (control.get("label") or "").casefold()
+            refreshed = next((candidate for candidate in candidates
+                              if not label or label in (candidate.get("label") or "").casefold()
+                              or (candidate.get("label") or "").casefold() in label), None)
+            if refreshed:
+                control = {**control, **refreshed}
+                field = self.page.locator(control["field_selector"]).first
+                opener_selector = control.get("opener_selector") or ""
+                if opener_selector:
+                    opener = self.page.locator(opener_selector).first
+                    if await reveal(opener):
+                        await opener.click(timeout=5_000)
+                        await self.page.wait_for_timeout(100)
+            if not await reveal(field):
+                raise RuntimeError("search field is unavailable")
         before_url = self.page.url
         before_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
         await field.fill(query)
