@@ -9,6 +9,7 @@ WORKDIR /app
 # Install the package first, then the matching Playwright Chromium browser.
 COPY pyproject.toml README.md SPEC-v2.md llm.md search.md ./
 COPY petite_browser ./petite_browser
+COPY benchmark ./benchmark
 RUN pip install --no-cache-dir . \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /ms-playwright
@@ -17,6 +18,6 @@ RUN useradd --system --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
 USER appuser
 
-EXPOSE 8000
+EXPOSE 8000 8090
 
 CMD ["uvicorn", "petite_browser.main:app", "--host", "0.0.0.0", "--port", "8000"]

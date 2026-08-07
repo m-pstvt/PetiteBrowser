@@ -35,6 +35,8 @@ from benchmark.compare import (  # noqa: E402
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
+DEFAULT_PETITE_SERVER = os.environ.get("PETITE_SERVER", "http://127.0.0.1:8000")
+PAGE = PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
 
 
 class RunRequest(BaseModel):

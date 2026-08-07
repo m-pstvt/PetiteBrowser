@@ -25,4 +25,12 @@ docker build -t petite-browser .
 docker run --rm -p 8000:8000 petite-browser
 ```
 
-The API is then available at `http://127.0.0.1:8000`.
+The API is then available at `http://127.0.0.1:8000`. To run the API and
+comparison dashboard together:
+
+```bash
+docker compose up --build
+```
+
+Open the dashboard at `http://127.0.0.1:8090`; it is configured to use the
+containerized API at port 8000.
