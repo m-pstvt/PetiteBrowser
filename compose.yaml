@@ -2,7 +2,7 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "${PETITE_API_PORT:-8000}:8000"
 
   dashboard:
     build: .
@@ -12,4 +12,4 @@ services:
     depends_on:
       - api
     ports:
-      - "8090:8090"
+      - "${PETITE_DASHBOARD_PORT:-8090}:8090"

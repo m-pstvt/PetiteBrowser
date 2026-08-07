@@ -33,4 +33,12 @@ docker compose up --build
 ```
 
 Open the dashboard at `http://127.0.0.1:8090`; it is configured to use the
-containerized API at port 8000.
+containerized API at port 8000. If those host ports are occupied, override only
+the host mappings:
+
+```bash
+PETITE_API_PORT=18000 PETITE_DASHBOARD_PORT=18090 docker compose up --build
+```
+
+Then use `http://127.0.0.1:18090`; the dashboard still reaches the internal API
+through `http://api:8000`.
