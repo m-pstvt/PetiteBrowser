@@ -267,6 +267,13 @@ class V2SessionService:
             if (not control.get("in_content", True) or control.get("filter_context") or control.get("landmark") in {"nav", "footer"}
                     or control.get("href") or control.get("raw_href")):
                 continue
+            control_rect = (list(control.get("rect") or []) + [0, 0, 0, 0])[:4]
+            if ("".join(ch for ch in control.get("label", "").casefold() if ch.isalnum())
+                    == "".join(ch for ch in title.casefold() if ch.isalnum())):
+                # Some CMSs expose the page shell itself as a data-view toggle.
+                # It is not useful as a disclosure when the page title is the
+                # only label and the toggle spans the whole content column.
+                continue
             target = control.get("content_target") or ""
             if target and target in seen_control_targets:
                 continue
@@ -1440,7 +1447,27 @@ class V2SessionService:
         ]
         sidebar_edge = None
         if len(left_controls) >= 3:
-            sidebar_edge = max((control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] for control in left_controls)
+            candidate_edge = max((control.get("rect") or [0, 0, 0, 0])[0] + (control.get("rect") or [0, 0, 0, 0])[2] for control in left_controls)
+            # A narrow article/help page can legitimately place all of its
+            # content in the left column. Only suppress a dense control cluster
+            # when the geometry also contains substantial primary content to
+            # its right; otherwise disclosure handles for the page would vanish.
+            right_content = False
+            def inspect_right(current: dict[str, Any]) -> None:
+                nonlocal right_content
+                if right_content:
+                    return
+                rect = (list(current.get("rect") or []) + [0, 0, 0, 0])[:4]
+                state = current.get("state", "visible")
+                if (rect[0] >= candidate_edge + 80 and rect[2] >= 240 and rect[3] >= 40
+                        and state not in {"hidden", "above_viewport"} and local_values(current)):
+                    right_content = True
+                    return
+                for child in current.get("children", []):
+                    inspect_right(child)
+            inspect_right(tree)
+            if right_content:
+                sidebar_edge = candidate_edge
 
         def heading_count(node: dict[str, Any]) -> int:
             tag = node.get("sourceTag") or node.get("tag") or ""
@@ -1780,6 +1807,19 @@ class V2SessionService:
         def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
             lines.append(f"{'  ' * depth}- {compact(control['label'])} [{control_id}]")
 
+        def subtree_controls(node: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+            found: list[tuple[str, dict[str, Any]]] = []
+            seen: set[str] = set()
+            def visit(current: dict[str, Any]) -> None:
+                for control_id, control in control_owners.get(id(current), []):
+                    if control_id not in seen:
+                        seen.add(control_id)
+                        found.append((control_id, control))
+                for child in current.get("children", []):
+                    visit(child)
+            visit(node)
+            return found
+
         def dedupe_repeat_values(values: list[str]) -> list[str]:
             """Collapse accessible parent/child copies within one item."""
             result: list[tuple[str, str]] = []
@@ -1852,11 +1892,20 @@ class V2SessionService:
                     child.get("state", "visible") == "visible" and detailed_visible < max_items
                 )
                 if detailed:
+                    raw_values = local_values(child)
                     values = [
-                        compact(value) for value in local_values(child)
+                        compact(value) for value in raw_values
                         if comparable(value) not in common_values
                     ]
                     values = dedupe_repeat_values(values)
+                    for control_id, control in subtree_controls(child):
+                        control_label = compact(control["label"])
+                        normalized_label = comparable(control["label"])
+                        shown_values = [comparable(value) for value in values]
+                        if any(normalized_label == value or normalized_label in value for value in shown_values):
+                            values.append(f"[{control_id}]")
+                        else:
+                            values.append(f"{control_label} [{control_id}]")
                     detailed_visible += int(primary)
                 else:
                     title = item_title(child)
@@ -2206,6 +2255,7 @@ class V2SessionService:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         if control.get("kind") != "disclosure":
             raise ValueError("UNAVAILABLE_ACTION")
+        await session.browser.dismiss_transient_overlays()
         text = await session.browser.disclosure_text(control["selector"])
         if text:
             return session, f"## {control['label']} [{control_id}]\n\n{text}\n"

@@ -84,17 +84,17 @@ class BrowserSession:
             raise RuntimeError("browser session is not open")
         dismissed = {"cookie": await self.dismiss_cookie_consent(), "newsletter": False}
         try:
-            dialogs = self.page.locator('[role="dialog"], [aria-modal="true"]')
+            dialogs = self.page.locator('[role="dialog"], [aria-modal="true"], .modal.in, .modal.show')
             for index in range(await dialogs.count()):
                 dialog = dialogs.nth(index)
                 if not await dialog.is_visible():
                     continue
                 context = (await dialog.inner_text()).casefold()
-                if not re.search(r"newsletter|subscribe|sign up|email updates|join our list", context):
+                if not re.search(r"newsletter|subscribe|sign up|email updates|join our list|select your local|find stores|zip code|choose (?:your )?(?:local )?store", context):
                     continue
                 close = dialog.get_by_role("button", name=re.compile(r"^(close|no thanks|not now|dismiss|×|x)$", re.IGNORECASE)).first
                 if not await close.is_visible():
-                    close = dialog.locator('[aria-label="Close" i], [data-dismiss="modal"], .close, button[title="Close" i]').first
+                    close = dialog.locator('[aria-label="Close" i], [data-dismiss="modal"], .close, button[title="Close" i], [class*="close" i]').first
                 if not await close.is_visible():
                     continue
                 await close.click(timeout=3_000)
@@ -1042,7 +1042,7 @@ class BrowserSession:
         if self.page is None:
             raise RuntimeError("browser session is not open")
         return await self.page.eval_on_selector_all(
-            "button, a[href], summary, [role=button], [aria-expanded], [aria-controls], [data-accordion-trigger], [data-testid*=accordion i], [data-test*=accordion i]",
+            "button, a[href], summary, [role=button], [aria-expanded], [aria-controls], [data-accordion-trigger], [data-view], [class*=drop-zone-toggle i], [data-testid*=accordion i], [data-test*=accordion i]",
             r"""controls => controls.flatMap((control, index) => {
                 const clean = value => (value || '').replace(/\s+/g, ' ').trim();
                 const box = control.getBoundingClientRect();
@@ -1051,9 +1051,9 @@ class BrowserSession:
                 const expanded = control.getAttribute("aria-expanded");
                 const rawHref = control.getAttribute("href") || "";
                 const role = control.getAttribute("role") || "";
-                const interactive = control.matches('button, a, summary, input, [role="button"], [role="tab"], [aria-controls], [data-accordion-trigger]');
+                const interactive = control.matches('button, a, summary, input, [role="button"], [role="tab"], [aria-controls], [data-accordion-trigger], [data-view], [class*=drop-zone-toggle i]');
                 if (!interactive) return [];
-                const accordionTrigger = control.tagName === "SUMMARY" || control.hasAttribute("data-accordion-trigger") || /accordion/i.test(control.getAttribute("data-testid") || control.getAttribute("data-test") || "");
+                const accordionTrigger = control.tagName === "SUMMARY" || control.hasAttribute("data-accordion-trigger") || control.hasAttribute("data-view") || /accordion|drop-zone-toggle|support-row-toggle/i.test(`${control.getAttribute("data-testid") || ""} ${control.getAttribute("data-test") || ""} ${control.className || ""}`);
                 const kind = expanded !== null || accordionTrigger || /\s[+＋]$/.test(rawLabel) ? "disclosure" : (role === "tab" ? "tab" : "");
                 // Controls are cheap handles. Inspect rendered controls across
                 // the document, not just the initial viewport, so a collapsed
@@ -1067,8 +1067,16 @@ class BrowserSession:
                     ? [control.previousElementSibling, control.nextElementSibling, control.parentElement?.previousElementSibling, control.parentElement?.nextElementSibling]
                     : [control.nextElementSibling, control.previousElementSibling, control.parentElement?.nextElementSibling, control.parentElement?.previousElementSibling];
                 const adjacent = adjacentCandidates.find(node => node && !node.matches('button, a, summary, input, select')) || null;
-                const component = control.closest('details, [data-accordion], [data-collapsible], [class*="accordion" i], [class*="collaps" i]');
-                const componentRegion = component?.querySelector(':scope > [role="region"], :scope > [data-panel], :scope > [class*="content" i]') || null;
+                const component = control.closest('details, [data-accordion], [data-collapsible], [data-view], [class*="accordion" i], [class*="collaps" i], [class*="drop-zone-toggle" i]');
+                const regionSelector = ':scope > [role="region"], :scope > [data-panel], :scope > [id], :scope > [class*="dropzone" i], :scope > [class*="content" i]';
+                const viewName = control.getAttribute('data-view');
+                const viewRegion = viewName
+                    ? [...document.querySelectorAll(`[data-view="${CSS.escape(viewName)}"]`)].map(node => node.querySelector(regionSelector)).find(Boolean)
+                    : null;
+                const componentRegion = viewRegion || component?.querySelector(regionSelector) || null;
+                const customDropzone = control.matches('[data-view], [class*=drop-zone-toggle i]')
+                    && Boolean(componentRegion);
+                if (control.hasAttribute('data-view') && !customDropzone) return [];
                 let content = controlled || details || componentRegion;
                 if (!content && adjacent && !adjacent.matches('button, a, summary, input, select')) content = adjacent;
 
