@@ -140,12 +140,49 @@ def _jina_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, A
     }
 
 
+def _petite_action_message(arguments: dict[str, Any]) -> str:
+    action = str(arguments.get("action") or "tool")
+    handle = str(arguments.get("id") or "")
+    query = " ".join(str(arguments.get("query") or "").split())
+    if action == "search":
+        return f"searching page for {query[:80]!r}"
+    if action == "site_search":
+        return f"searching site for {query[:80]!r}"
+    if action == "scroll":
+        return "scrolling to next viewport"
+    if action == "follow":
+        return f"following {handle}" if handle else "following link"
+    if action == "expand":
+        return f"expanding {handle}" if handle else "expanding section"
+    if action == "text":
+        return f"reading {handle}" if handle else "reading text"
+    if action == "resolve":
+        ids = arguments.get("ids") or []
+        return f"resolving {', '.join(map(str, ids[:5]))}"
+    if action == "items":
+        ids = arguments.get("ids") or []
+        return f"loading items {', '.join(map(str, ids[:5]))}"
+    if action == "media":
+        return f"inspecting {handle}" if handle else "inspecting media"
+    if action == "navigation":
+        return f"opening navigation {handle}" if handle else "opening navigation"
+    return action
+
+
+
+def _execute_petite_action(petite: PetiteTool, arguments: dict[str, Any], status: Callable[[str], None]) -> str:
+    message = _petite_action_message(arguments)
+    status(message)
+    output = petite.execute(arguments)
+    status(f"{message} — done")
+    return output
+
 def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
     started = time.monotonic()
     status("opening Petite Browser")
     petite = PetiteTool(request.petite_server, request.url)
     try:
-        status("asking model to navigate")
+        status("agent thinking")
         guide = (ROOT / "llm.md").read_text(encoding="utf-8")
         client = OpenRouterClient(
             api_key=request.openrouter_api_key,
@@ -166,7 +203,7 @@ def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str,
                 },
             ],
             tools=[PETITE_TOOL],
-            executors={"petite_browser": petite.execute},
+            executors={"petite_browser": lambda arguments: _execute_petite_action(petite, arguments, status)},
             max_steps=request.max_steps,
         )
     finally:
