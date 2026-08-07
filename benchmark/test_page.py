@@ -70,16 +70,35 @@ def _set_arm(job_id: str, arm: str, **updates: Any) -> None:
 
 
 def _jina_source(url: str, api_key: str) -> tuple[str, dict[str, str]]:
-    headers = {"Accept": "text/plain"}
+    # Jina/Cloudflare can reject Python's default urllib fingerprint even when
+    # the key is valid. Match the working CLI benchmark headers and retry an
+    # HTTPS-source 403 through the HTTP source URL.
+    source_urls = [url]
+    if url.lower().startswith("https://"):
+        source_urls.append("http://" + url[8:])
+    headers = {
+        "Accept": "text/plain",
+        "User-Agent": "Mozilla/5.0 (compatible; PetiteBrowserBenchmark/1.0)",
+    }
     key = api_key.strip() or os.environ.get("JINA_API_KEY", "").strip()
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    body, response_headers = http_request(
-        "GET", f"https://r.jina.ai/{url}", headers=headers, timeout=300
-    )
-    # Keep the comparison practical for very large pages. The cap is reported
-    # in the result so truncation is visible rather than silently misleading.
-    return body[:120_000], response_headers
+    last_error: RuntimeError | None = None
+    for source_url in source_urls:
+        try:
+            body, response_headers = http_request(
+                "GET", f"https://r.jina.ai/{source_url}", headers=headers, timeout=300
+            )
+            # Keep the comparison practical for very large pages. The cap is
+            # reported in the result so truncation is visible.
+            return body[:120_000], response_headers
+        except RuntimeError as error:
+            last_error = error
+            if source_url != source_urls[-1] and "HTTP 403" in str(error):
+                continue
+            raise
+    assert last_error is not None
+    raise last_error
 
 
 def _jina_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
