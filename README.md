@@ -15,3 +15,14 @@ Then run the V2 Markdown interactive client against that server:
 Enter a displayed `lN` link to follow it, `bN` to expand a disclosure, `xN` to
 fetch deferred content, `tN` for a text range, `mN` for media details, or `fN`
 to inspect a form. Enter `q` to quit.
+
+## Docker
+
+Build and run the V2 API with Chromium included:
+
+```bash
+docker build -t petite-browser .
+docker run --rm -p 8000:8000 petite-browser
+```
+
+The API is then available at `http://127.0.0.1:8000`.
