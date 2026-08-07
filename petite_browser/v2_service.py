@@ -1295,7 +1295,12 @@ class V2SessionService:
             rows: list[list[dict[str, Any]]] = []
 
             def visit(current: dict[str, Any]) -> None:
-                if (current.get("sourceTag") or current.get("tag")) == "tr":
+                tag = current.get("sourceTag") or current.get("tag")
+                # Nested tables (for example Wikipedia's separate “Key”
+                # table) are annotations, not rows of the parent table.
+                if tag == "table" and current is not node:
+                    return
+                if tag == "tr":
                     cells = [child for child in current.get("children", []) if (child.get("sourceTag") or child.get("tag")) in {"th", "td"}]
                     if any(local_values(cell) for cell in cells):
                         rows.append(cells)
@@ -1305,6 +1310,27 @@ class V2SessionService:
 
             visit(node)
             return rows
+
+        def table_notes(node: dict[str, Any]) -> list[str]:
+            notes: list[str] = []
+
+            def visit(current: dict[str, Any], nested: bool = False) -> None:
+                tag = current.get("sourceTag") or current.get("tag")
+                if tag == "table" and current is not node:
+                    nested = True
+                if nested and tag == "tr":
+                    cells = [child for child in current.get("children", []) if (child.get("sourceTag") or child.get("tag")) in {"th", "td"}]
+                    values = [table_cell_value(cell) for cell in cells if local_values(cell)]
+                    if len(values) > 1 and values[0] in {"†", "‡", "*"}:
+                        note = f"{values[0]} — {' · '.join(values[1:])}"
+                        if note not in notes:
+                            notes.append(note)
+                    return
+                for child in current.get("children", []):
+                    visit(child, nested)
+
+            visit(node)
+            return notes
 
         # Controls are absent from content_geometry by design. Associate each
         # one with the smallest geometry container enclosing its centre so its
@@ -1974,6 +2000,8 @@ class V2SessionService:
                         columns = ",".join(value for value in header_values if value)
                         table_label += f" [columns:{columns}]" if columns else ""
                     lines.append(f"{'  ' * depth}- {table_label}")
+                    for note in table_notes(node):
+                        lines.append(f"{'  ' * (depth + 1)}- Note: {note}")
                     for row in rendered_rows[:12]:
                         if len(row) > 1:
                             lines.append(f"{'  ' * (depth + 1)}- {row[0]}: {' · '.join(row[1:])}")
