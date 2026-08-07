@@ -390,6 +390,9 @@ def test_v2_projection_does_not_count_column_header_as_data_row():
         "tag": "main", "sourceTag": "main", "state": "visible", "rect": [0, 0, 800, 300], "children": [
             {"tag": "table", "sourceTag": "table", "state": "visible", "rect": [0, 0, 400, 120], "children": [
                 {"tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, 0, 400, 30], "children": [
+                    cell("td", "†", 0), cell("td", "Denotes films not yet released", 100),
+                ]},
+                {"tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, 0, 400, 30], "children": [
                     cell("th", "Year", 0), cell("th", "Title", 100), cell("th", "Song", 200),
                 ]},
                 {"tag": "tr", "sourceTag": "tr", "state": "visible", "rect": [0, 30, 400, 30], "children": [
@@ -402,6 +405,7 @@ def test_v2_projection_does_not_count_column_header_as_data_row():
     output = service._markdown(session)
 
     assert "- Quick facts [columns:Year,Title,Song]" in output
+    assert "†: Denotes films not yet released" in output
     assert "Year: Title" not in output
     assert "1999: Hello Brother · Chaandi Ke Daal Par" in output
     run(service.close_all())

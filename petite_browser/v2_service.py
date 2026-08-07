@@ -1936,23 +1936,39 @@ class V2SessionService:
                                 or any(has_headers(child) for child in current.get("children", [])))
 
                     quick_facts = has_headers(node)
-                    rendered_rows = [
-                        [table_cell_value(cell) for cell in row if local_values(cell)]
-                        for row in rows
+                    rendered_rows_with_indexes = [
+                        (index, [table_cell_value(cell) for cell in row if local_values(cell)])
+                        for index, row in enumerate(rows)
                     ]
-                    rendered_rows = [row for row in rendered_rows if row]
+                    rendered_rows_with_indexes = [
+                        (index, row) for index, row in rendered_rows_with_indexes if row
+                    ]
 
                     # A real column header is represented by a row made only
                     # of <th> cells. It describes the following records; it is
                     # not itself a fact/data item. Row-label tables (for
                     # example Wikipedia infoboxes) use <th> + <td>, so they
                     # remain ordinary rows.
-                    header_row = rows[0] if rows and all(
-                        (cell.get("sourceTag") or cell.get("tag")) == "th" for cell in rows[0]
-                    ) else None
+                    header_candidates = [
+                        (index, row) for index, row in enumerate(rows)
+                        if len(row) >= 2 and all(
+                            (cell.get("sourceTag") or cell.get("tag")) == "th" for cell in row
+                        )
+                    ]
+                    header_index = max(
+                        header_candidates,
+                        key=lambda candidate: (len(candidate[1]), -candidate[0]),
+                        default=(None, None),
+                    )[0]
                     header_values: list[str] = []
-                    if header_row is not None and rendered_rows:
-                        header_values = rendered_rows.pop(0)
+                    if header_index is not None:
+                        for index, row in rendered_rows_with_indexes:
+                            if index == header_index:
+                                header_values = row
+                                break
+                    rendered_rows = [
+                        row for index, row in rendered_rows_with_indexes if index != header_index
+                    ]
                     table_label = "Quick facts" if quick_facts else "Table"
                     if header_values:
                         columns = ",".join(value for value in header_values if value)
