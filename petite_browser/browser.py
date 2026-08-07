@@ -967,7 +967,7 @@ class BrowserSession:
         }""")
 
     async def sampled_primary_blocks(self) -> list[dict[str, str]]:
-        """Return visible primary-region facts from two viewports for CAI fallback."""
+        """Return visible primary-region facts from two viewports for diagnostics."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
         script = r"""() => {

@@ -1,4 +1,4 @@
-"""Cookie-consent handling for the Crawl4AI proof of concept."""
+"""Cookie-consent handling for rendered browser sessions."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ _BANNER_MARKERS = re.compile(
 
 
 def remove_opening_cookie_banner(markdown: str, *, scan_lines: int = 24) -> tuple[str, bool]:
-    """Remove obvious cookie-banner lines near the start of CAI Markdown only."""
+    """Remove obvious cookie-banner lines near the start of diagnostic Markdown only."""
     kept: list[str] = []
     removed = False
     for index, line in enumerate(markdown.splitlines()):

@@ -24,7 +24,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from petite_browser.browser import BrowserSession  # noqa: E402
-from petite_browser.markdown import rendered_html_to_markdown  # noqa: E402
 
 
 @dataclass
@@ -210,13 +209,13 @@ class PetiteTool:
 
 
 async def full_page_markdown(url: str) -> str:
+    """Return the native unsuppressed V2 diagnostic Markdown control."""
     browser = BrowserSession()
     await browser.open()
     try:
         await browser.navigate(url)
         await browser.dismiss_transient_overlays()
-        html = await browser.rendered_html()
-        return await rendered_html_to_markdown(html)
+        return await browser.diagnostic_markdown()
     finally:
         await browser.close()
 

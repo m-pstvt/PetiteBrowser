@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactively exercise Petite Browser's v1 or Markdown-first v2 API."""
+"""Interactively exercise Petite Browser's V2 Markdown API."""
 
 from __future__ import annotations
 
@@ -80,15 +80,13 @@ async def _prompt() -> str:
     return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
-async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
+async def browse(url: str, server: str, diagnostic_format: str | None = None) -> None:
     """Create one API session, then follow short IDs until the user quits."""
-    if diagnostic_format and api_version != 2:
-        raise RuntimeError("--full is available only with API version 2")
     server = server.rstrip("/")
-    prefix = f"{server}/v{api_version}"
+    prefix = f"{server}/v2"
     print(f"Requesting {url} from {prefix}…", flush=True)
     output, headers = await asyncio.to_thread(
-        _post, f"{prefix}/sessions", payload={"url": url, **({"mode": "outline"} if api_version == 1 else {})}
+        _post, f"{prefix}/sessions", payload={"url": url}
     )
     try:
         session_id = headers["x-session-id"]
@@ -117,17 +115,14 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
         raw_selection = (await _prompt()).strip()
         selection = raw_selection.casefold()
         if selection == "q":
-            if api_version == 2:
-                try:
-                    await asyncio.to_thread(_delete, f"{prefix}/sessions/{session_id}", headers={"X-Session-Id": session_id})
-                    print("Closed the API session.", flush=True)
-                except RuntimeError as error:
-                    print(error, flush=True)
-            else:
-                print("Leaving the API session to expire.", flush=True)
+            try:
+                await asyncio.to_thread(_delete, f"{prefix}/sessions/{session_id}", headers={"X-Session-Id": session_id})
+                print("Closed the API session.", flush=True)
+            except RuntimeError as error:
+                print(error, flush=True)
             return
         site_search = re.fullmatch(r"(q\d+)\s+(.+)", raw_selection, re.IGNORECASE)
-        if api_version == 2 and site_search:
+        if site_search:
             search_id, query = site_search.groups()
             print(f"Searching the site for {query!r} through the API…", flush=True)
             try:
@@ -142,7 +137,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
-        if api_version == 2 and selection.startswith("s ") and selection[2:].strip():
+        if selection.startswith("s ") and selection[2:].strip():
             print(f"Searching for {selection[2:].strip()!r} through the API…", flush=True)
             try:
                 output, headers = await asyncio.to_thread(
@@ -151,7 +146,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             except RuntimeError as error:
                 print(error)
             continue
-        if api_version == 2 and selection in {"fm", "fh"}:
+        if selection in {"fm", "fh"}:
             diagnostic_format = "md" if selection == "fm" else "html"
             print(f"Fetching full rendered {diagnostic_format.upper()} through the API…", flush=True)
             try:
@@ -166,7 +161,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
             continue
         resolve_ids = selection[2:].split() if selection.startswith("r ") else (["scroll"] if selection == "scroll" else [])
         resolve_pattern = r"(?:[ltmb]\d+|x\d+(?:\((?:all|\d+,\d+)\))?|scroll)"
-        if api_version == 2 and resolve_ids and all(re.fullmatch(resolve_pattern, handle_id) for handle_id in resolve_ids):
+        if resolve_ids and all(re.fullmatch(resolve_pattern, handle_id) for handle_id in resolve_ids):
             print(f"Resolving {' '.join(resolve_ids)} through the API…", flush=True)
             try:
                 output, headers = await asyncio.to_thread(
@@ -178,7 +173,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
                 print(error)
             continue
         item_ids = selection.split()
-        if api_version == 2 and item_ids and all(re.fullmatch(r"i\d+", item_id) for item_id in item_ids):
+        if item_ids and all(re.fullmatch(r"i\d+", item_id) for item_id in item_ids):
             print(f"Fetching {' '.join(item_ids)} through the API…", flush=True)
             try:
                 output, headers = await asyncio.to_thread(
@@ -198,10 +193,7 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
         print(f"{action} {selection} through the API…", flush=True)
         try:
             request_headers = {"X-Session-Id": session_id}
-            if api_version == 1:
-                endpoint = (f"{prefix}/pages/{page_id}/sections" if kind == "b" else f"{prefix}/pages/{page_id}/controls/{selection}/select" if kind == "t" else f"{prefix}/pages/{page_id}/links/{selection}/follow")
-                output, headers = await asyncio.to_thread(_post, endpoint, payload={"ids": [selection]} if kind == "b" else None, headers=request_headers)
-            elif kind == "l":
+            if kind == "l":
                 output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/links/{selection}/follow", headers=request_headers)
             elif kind == "b":
                 output, headers = await asyncio.to_thread(_post, f"{prefix}/pages/{page_id}/controls/{selection}/expand", headers=request_headers)
@@ -212,12 +204,9 @@ async def browse(url: str, server: str, api_version: int = 2, diagnostic_format:
                     _post, f"{prefix}/pages/{page_id}/resolve", payload={"ids": [selection]}, headers=request_headers
                 )
             elif kind == "t":
-                if api_version == 2:
-                    output, headers = await asyncio.to_thread(
-                        _get_complete_text, f"{prefix}/pages/{page_id}/text/{selection}", selection, output, headers=request_headers
-                    )
-                else:
-                    output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/text/{selection}", headers=request_headers)
+                output, headers = await asyncio.to_thread(
+                    _get_complete_text, f"{prefix}/pages/{page_id}/text/{selection}", selection, output, headers=request_headers
+                )
             elif kind == "m":
                 output, headers = await asyncio.to_thread(_get, f"{prefix}/pages/{page_id}/media/{selection}", headers=request_headers)
             else:
@@ -232,10 +221,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
-    parser.add_argument("--api-version", type=int, choices=(1, 2), default=2, help="API version (default: 2; use 1 for the legacy client)")
     parser.add_argument("--full", choices=("md", "html"), help="Print the unsuppressed rendered page diagnostic and exit")
     args = parser.parse_args()
-    asyncio.run(browse(args.url, args.server, args.api_version, args.full))
+    asyncio.run(browse(args.url, args.server, args.full))
     return 0
 
 

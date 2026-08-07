@@ -47,7 +47,7 @@ def test_full_diagnostic_fetches_source_and_closes_session(monkeypatch, capsys):
     monkeypatch.setattr(_MODULE, "_delete", lambda url, *, headers=None: deleted.append((url, headers)) or ("", {}))
 
     import asyncio
-    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000", 2, "html"))
+    asyncio.run(_MODULE.browse("https://example.test", "http://127.0.0.1:8000", "html"))
 
     assert "<html>full</html>" in capsys.readouterr().out
     assert deleted == [("http://127.0.0.1:8000/v2/sessions/s1", {"X-Session-Id": "s1"})]

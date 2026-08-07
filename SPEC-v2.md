@@ -315,7 +315,7 @@ all stored items. It must preserve item-local fields and actions. Resolve
 `{"ids":["scroll"]}` alone to advance one live viewport. Scroll-only movement
 keeps the current page revision and preserves all handles already returned for
 that page, while returning only the newly visible semantic band.
-The legacy paginated `GET /expand/{handle_id}` remains available.
+The paginated `GET /expand/{handle_id}` remains available.
 
 ### 6.3 Read long text
 
@@ -351,7 +351,7 @@ source, dimensions, and parent handle, subject to normal redaction policy.
 `GET /v2/pages/p1/source?format=md` returns visible rendered body text plus
 complete link and image inventories from the current Playwright snapshot. It
 also reports URL, document readiness, element count, and rendered text length.
-It does not use the compact projection or Crawl4AI, so it remains useful when
+It does not use the compact projection, so it remains useful when
 the normal response is unexpectedly empty.
 
 `format=html` returns Playwright's complete post-JavaScript DOM snapshot with
@@ -383,8 +383,8 @@ artifacts and must not be used as normal LLM reading responses.
 8. On navigation or expansion, increment the page revision and rebuild the
    affected model from the retained browser context.
 
-Crawl4AI Markdown remains an optional semantic aid and fallback for difficult
-DOMs. It must be reconciled with the DOM model and cannot cause hidden content
+The native DOM/geometry model is authoritative. Full diagnostic Markdown is an
+optional unbounded fallback for difficult DOMs; it cannot cause hidden content
 to appear in the default response.
 
 ## 8. Interaction and safety
