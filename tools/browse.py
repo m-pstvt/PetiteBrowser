@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, qN query/site-search, tN/text, xN(deferred), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, api_version: int = 2, diagnostic_format: str | None = None) -> None:
