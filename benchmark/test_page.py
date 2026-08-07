@@ -342,9 +342,13 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
     status("Hyperbrowser task complete" if current_status == "completed" else f"Hyperbrowser task {current_status}")
     return {
         "answer": data.get("finalResult") or "",
-        "usage": asdict(Usage()),
+        # Hyperbrowser does not expose the managed agent's model-token
+        # accounting through this endpoint. Keep it unavailable rather than
+        # presenting fabricated zero usage.
+        "usage": {},
         "usage_by_call": [],
         "cost": None,
+        "usage_unreported": True,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "provider": "hyperbrowser_browser_use",
         "provider_status": current_status,
