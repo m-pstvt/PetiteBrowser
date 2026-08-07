@@ -106,3 +106,17 @@ Use `--control search --engine auto` only for a separate discoverability test.
 Search may return cached/indexed excerpts, so it is not a fair live-page
 comparison. OpenRouter and NVIDIA use different slugs for Mistral Medium 3.5:
 OpenRouter's is `mistralai/mistral-medium-3-5`.
+
+## Local comparison page
+
+Start the V2 API first, then start the dashboard:
+
+```bash
+.venv/bin/python benchmark/test_page.py
+```
+
+Open <http://127.0.0.1:8090>. Enter an OpenRouter key, optionally a Jina key,
+choose a model, URL, task, and comparison arms. The dashboard runs selected
+arms as background jobs and reports progress, model tokens, provider-reported
+cost, elapsed time, and arm-specific metadata. Keys are held in memory only;
+the dashboard binds to localhost by default.

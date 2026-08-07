@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Petite Browser comparison</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+body { max-width: 1180px; margin: 0 auto; padding: 24px; background: #f5f7fb; color: #172033; }
+@media (prefers-color-scheme: dark) { body { background: #11151d; color: #e9edf5; } }
+h1 { margin: 0 0 5px; font-size: 1.7rem; } h2 { margin: 0 0 12px; font-size: 1.1rem; }
+.muted { color: #68738a; } .note { font-size: .86rem; }
+.card { background: Canvas; border: 1px solid #cbd3e1; border-radius: 10px; padding: 18px; margin: 14px 0; box-shadow: 0 2px 8px #0000000b; }
+label { display: block; font-weight: 600; margin: 10px 0 5px; }
+input, textarea, button { box-sizing: border-box; font: inherit; border: 1px solid #aeb9cc; border-radius: 6px; padding: 9px 10px; }
+input, textarea { width: 100%; background: Canvas; color: inherit; } textarea { min-height: 100px; resize: vertical; }
+button { cursor: pointer; background: #2459d6; border-color: #2459d6; color: white; font-weight: 650; } button.secondary { background: transparent; color: inherit; border-color: #aeb9cc; }
+button:disabled { cursor: wait; opacity: .6; }
+.row { display: flex; gap: 12px; align-items: end; } .row > * { flex: 1; } .row .small { flex: 0 0 auto; }
+.checks { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 12px 0; } .checks label { margin: 0; font-weight: 500; }
+.checks input { width: auto; margin-right: 5px; }
+details summary { cursor: pointer; font-weight: 700; } .progress { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px,1fr)); gap: 10px; }
+.arm { border: 1px solid #cbd3e1; border-radius: 7px; padding: 10px; } .arm strong { display: block; margin-bottom: 4px; }
+.status { font-size: .9rem; } .queued { color: #68738a; } .running { color: #bb6b00; } .done { color: #08753c; } .error { color: #be2435; }
+.results { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px,1fr)); gap: 14px; }
+.result h3 { margin: 0 0 8px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font: .92rem/1.45 ui-monospace, monospace; }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; } td { padding: 4px 0; border-bottom: 1px solid #dbe1eb; } td:first-child { color: #68738a; padding-right: 12px; }
+#error { color: #be2435; white-space: pre-wrap; } #summary { font-weight: 650; }
+</style>
+</head>
+<body>
+<h1>Petite Browser comparison</h1>
+<p class="muted">Compare the same task using Petite Browser, Jina Reader, and OpenRouter web search.</p>
+
+<form id="run-form">
+<details class="card" open>
+  <summary>Provider settings</summary>
+  <p class="note">Keys are sent to this local dashboard only for the selected run and are never saved. Use HTTPS/authentication before exposing this server beyond localhost.</p>
+  <label for="openrouter-key">OpenRouter API key</label>
+  <div class="row"><input id="openrouter-key" type="password" autocomplete="off" required placeholder="sk-or-v1-…"><button class="secondary small" type="button" data-toggle="openrouter-key">Show</button></div>
+  <div class="row">
+    <div><label for="model">Model</label><input id="model" list="models" value="openrouter/auto" required><datalist id="models"></datalist></div>
+    <button class="secondary small" id="load-models" type="button">Load models</button>
+  </div>
+  <label for="jina-key">Jina API key <span class="muted">(optional; falls back to server JINA_API_KEY)</span></label>
+  <div class="row"><input id="jina-key" type="password" autocomplete="off" placeholder="jina_…"><button class="secondary small" type="button" data-toggle="jina-key">Show</button></div>
+</details>
+
+<section class="card">
+  <h2>Test</h2>
+  <label for="url">URL</label><input id="url" type="url" value="https://example.com" required>
+  <label for="prompt">Task / prompt</label><textarea id="prompt" required placeholder="Find the first headline and its publication time."></textarea>
+  <div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div><div><label for="max-steps">Petite max steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div></div>
+  <label>Comparisons</label>
+  <div class="checks">
+    <label><input id="run-petite" type="checkbox" checked> Petite Browser</label>
+    <label><input id="run-jina" type="checkbox" checked> Jina Reader</label>
+    <label><input id="run-search" type="checkbox" checked> OpenRouter web search</label>
+  </div>
+  <button id="run" type="submit">Run selected comparisons</button>
+  <p id="error"></p>
+</section>
+</form>
+
+<section class="card" id="progress-card" hidden><h2>Progress</h2><div id="progress" class="progress"></div></section>
+<section class="card" id="results-card" hidden><h2>Results</h2><p id="summary"></p><div id="results" class="results"></div></section>
+
+<script>
+const $ = id => document.getElementById(id);
+const armNames = {petite: 'Petite Browser', jina: 'Jina Reader', web_search: 'OpenRouter web search'};
+for (const button of document.querySelectorAll('[data-toggle]')) {
+  button.addEventListener('click', () => {
+    const input = $(button.dataset.toggle);
+    input.type = input.type === 'password' ? 'text' : 'password';
+    button.textContent = input.type === 'password' ? 'Show' : 'Hide';
+  });
+}
+$('load-models').addEventListener('click', async () => {
+  const button = $('load-models');
+  const key = $('openrouter-key').value.trim();
+  if (!key) { $('error').textContent = 'Enter an OpenRouter key first.'; return; }
+  button.disabled = true; button.textContent = 'Loading…'; $('error').textContent = '';
+  try {
+    const response = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({openrouter_api_key:key})});
+    const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Model lookup failed');
+    $('models').replaceChildren(...data.models.map(model => { const option = document.createElement('option'); option.value = model.id; option.label = model.name; return option; }));
+    $('error').textContent = `${data.models.length} models loaded.`;
+  } catch (error) { $('error').textContent = error.message; }
+  finally { button.disabled = false; button.textContent = 'Load models'; }
+});
+function renderProgress(job) {
+  $('progress-card').hidden = false;
+  $('progress').replaceChildren(...Object.entries(job.arms || {}).map(([name, arm]) => {
+    const box = document.createElement('div'); box.className = 'arm';
+    const title = document.createElement('strong'); title.textContent = armNames[name] || name; box.append(title);
+    const status = document.createElement('span'); status.className = `status ${arm.status}`; status.textContent = `${arm.status}: ${arm.message || ''}`; box.append(status); return box;
+  }));
+}
+function metricTable(result) {
+  const table = document.createElement('table');
+  const usage = result.usage || {};
+  const values = [['Model tokens', usage.total_tokens ?? '—'], ['Prompt tokens', usage.prompt_tokens ?? '—'], ['Completion tokens', usage.completion_tokens ?? '—'], ['Model API calls', usage.api_calls ?? '—'], ['Reported model cost', result.cost == null ? 'unreported' : `$${result.cost}`], ['Elapsed', result.elapsed_seconds == null ? '—' : `${result.elapsed_seconds}s`]];
+  if (result.tool_call_count != null) values.push(['Petite tool calls', result.tool_call_count]);
+  if (result.source_characters != null) values.push(['Jina source chars', result.source_characters]);
+  if (result.jina_usage_tokens != null) values.push(['Jina usage tokens', result.jina_usage_tokens]);
+  if (result.server_tool_requests != null) values.push(['Search requests', result.server_tool_requests]);
+  for (const [key, value] of values) { const row = table.insertRow(); row.insertCell().textContent = key; row.insertCell().textContent = value; }
+  return table;
+}
+function renderResults(job) {
+  if (job.status !== 'complete') return;
+  $('results-card').hidden = false;
+  const summary = job.summary || {}; $('summary').textContent = `Selected arms: ${summary.selected_arms ?? 0} · Model tokens: ${summary.total_model_tokens ?? 0} · Reported cost: ${summary.reported_model_cost == null ? 'unreported' : '$' + summary.reported_model_cost}`;
+  $('results').replaceChildren(...Object.entries(job.arms || {}).map(([name, arm]) => {
+    const card = document.createElement('article'); card.className = 'card result';
+    const heading = document.createElement('h3'); heading.textContent = armNames[name] || name; card.append(heading);
+    if (arm.status === 'error') { const error = document.createElement('p'); error.className = 'error'; error.textContent = arm.message; card.append(error); return card; }
+    card.append(metricTable(arm.result || {})); const answer = document.createElement('pre'); answer.textContent = (arm.result || {}).answer || '(no answer)'; card.append(answer);
+    const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Run details'; details.append(summary); const raw = document.createElement('pre'); raw.textContent = JSON.stringify(arm.result || {}, null, 2); details.append(raw); card.append(details); return card;
+  }));
+}
+async function poll(jobId) {
+  while (true) {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`); const job = await response.json();
+    if (!response.ok) throw new Error(job.detail || 'Job lookup failed'); renderProgress(job); renderResults(job);
+    if (job.status === 'complete') return; await new Promise(resolve => setTimeout(resolve, 600));
+  }
+}
+$('run-form').addEventListener('submit', async event => {
+  event.preventDefault(); const button = $('run'); button.disabled = true; $('error').textContent = ''; $('results-card').hidden = true;
+  const payload = {url:$('url').value.trim(), prompt:$('prompt').value.trim(), model:$('model').value.trim(), openrouter_api_key:$('openrouter-key').value.trim(), jina_api_key:$('jina-key').value.trim(), petite_server:$('petite-server').value.trim(), max_steps:Number($('max-steps').value), petite:$('run-petite').checked, jina:$('run-jina').checked, web_search:$('run-search').checked};
+  try { const response = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not start run'); await poll(data.job_id); }
+  catch (error) { $('error').textContent = error.message; }
+  finally { button.disabled = false; }
+});
+</script>
+</body>
+</html>

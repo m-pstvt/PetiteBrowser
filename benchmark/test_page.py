@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Serve a local Petite Browser/Jina/OpenRouter comparison dashboard."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable
+from urllib.parse import urlparse
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from benchmark.compare import (  # noqa: E402
+    PETITE_TOOL,
+    PetiteTool,
+    Usage,
+    http_request,
+    run_agent,
+)
+from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
+
+PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
+
+
+class RunRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=4000)
+    prompt: str = Field(min_length=1, max_length=4000)
+    model: str = Field(default="openrouter/auto", min_length=1, max_length=300)
+    petite: bool = True
+    jina: bool = True
+    web_search: bool = True
+    petite_server: str = Field(default="http://127.0.0.1:8000", max_length=500)
+    max_steps: int = Field(default=12, ge=1, le=30)
+    jina_api_key: str = Field(default="", max_length=500)
+    openrouter_api_key: str = Field(min_length=1, max_length=500)
+
+
+class ModelsRequest(BaseModel):
+    openrouter_api_key: str = Field(min_length=1, max_length=500)
+
+
+app = FastAPI(title="Petite Browser comparison dashboard")
+_jobs: dict[str, dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="comparison")
+
+
+def _set_arm(job_id: str, arm: str, **updates: Any) -> None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job["arms"].setdefault(arm, {}).update(updates)
+
+
+def _jina_source(url: str, api_key: str) -> tuple[str, dict[str, str]]:
+    headers = {"Accept": "text/plain"}
+    key = api_key.strip() or os.environ.get("JINA_API_KEY", "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    body, response_headers = http_request(
+        "GET", f"https://r.jina.ai/{url}", headers=headers, timeout=300
+    )
+    # Keep the comparison practical for very large pages. The cap is reported
+    # in the result so truncation is visible rather than silently misleading.
+    return body[:120_000], response_headers
+
+
+def _jina_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
+    started = time.monotonic()
+    status("fetching r.jina.ai")
+    content, response_headers = _jina_source(request.url, request.jina_api_key)
+    status("asking model")
+    client = OpenRouterClient(
+        api_key=request.openrouter_api_key,
+        model=request.model,
+        timeout=300,
+    )
+    response = client.complete(
+        [
+            {
+                "role": "system",
+                "content": "Answer the task from the supplied Jina Reader page only. Be concise and cite the relevant page text when useful.",
+            },
+            {
+                "role": "user",
+                "content": f"URL: {request.url}\nTask: {request.prompt}\n\nJina Reader page:\n{content}",
+            },
+        ],
+        [],
+        tool_choice="none",
+    )
+    raw_usage = response.get("usage") or {}
+    usage = Usage()
+    usage.add(raw_usage)
+    return {
+        "answer": response["choices"][0]["message"].get("content") or "",
+        "usage": asdict(usage),
+        "usage_by_call": [{"call": 1, **raw_usage}],
+        "cost": raw_usage.get("cost"),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "source_characters": len(content),
+        "source_truncated": len(content) >= 120_000,
+        "jina_usage_tokens": response_headers.get("x-usage-tokens"),
+    }
+
+
+def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
+    started = time.monotonic()
+    status("opening Petite Browser")
+    petite = PetiteTool(request.petite_server, request.url)
+    try:
+        status("asking model to navigate")
+        guide = (ROOT / "llm.md").read_text(encoding="utf-8")
+        client = OpenRouterClient(
+            api_key=request.openrouter_api_key,
+            model=request.model,
+            timeout=300,
+        )
+        agent = run_agent(
+            client,
+            messages=[
+                {
+                    "role": "system",
+                    "content": guide
+                    + "\n\nUse petite_browser for live retrieval. Answer only after the task is supported by page evidence.",
+                },
+                {
+                    "role": "user",
+                    "content": f"URL: {request.url}\nTask: {request.prompt}\n\nInitial page map:\n{petite.initial_page}",
+                },
+            ],
+            tools=[PETITE_TOOL],
+            executors={"petite_browser": petite.execute},
+            max_steps=request.max_steps,
+        )
+    finally:
+        petite.close()
+    agent["initial_content_characters"] = len(petite.initial_page)
+    agent["cost"] = total_cost(agent["usage_by_call"])
+    agent["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    agent["tool_call_count"] = len(agent.get("tool_calls", []))
+    return agent
+
+
+def _web_search_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
+    started = time.monotonic()
+    status("asking OpenRouter web_search")
+    client = OpenRouterClient(
+        api_key=request.openrouter_api_key,
+        model=request.model,
+        timeout=300,
+    )
+    hostname = (urlparse(request.url).hostname or "").removeprefix("www.")
+    parameters: dict[str, Any] = {
+        "engine": "auto",
+        "max_results": 5,
+        "max_total_results": 5,
+        "max_uses": 2,
+    }
+    if hostname:
+        parameters["allowed_domains"] = [hostname]
+    response = client.complete(
+        [
+            {
+                "role": "system",
+                "content": "You must call the OpenRouter web_search tool before answering. Answer concisely from freshly retrieved evidence.",
+            },
+            {"role": "user", "content": f"URL: {request.url}\nTask: {request.prompt}"},
+        ],
+        [{"type": "openrouter:web_search", "parameters": parameters}],
+        tool_choice="required",
+    )
+    raw_usage = response.get("usage") or {}
+    usage = Usage()
+    usage.add(raw_usage)
+    server_tool_use = raw_usage.get("server_tool_use") or {}
+    requests_used = server_tool_use.get("web_search_requests")
+    return {
+        "answer": response["choices"][0]["message"].get("content") or "",
+        "usage": asdict(usage),
+        "usage_by_call": [{"call": 1, **raw_usage}],
+        "cost": raw_usage.get("cost"),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "server_tool": "openrouter:web_search",
+        "server_tool_requests": requests_used,
+        "tool_verified": requests_used is None or int(requests_used) > 0,
+    }
+
+
+def _summary(job: dict[str, Any]) -> dict[str, Any]:
+    results = [arm.get("result") or {} for arm in job["arms"].values()]
+    tokens = sum(int((result.get("usage") or {}).get("total_tokens", 0)) for result in results)
+    api_calls = sum(int((result.get("usage") or {}).get("api_calls", 0)) for result in results)
+    costs = [result.get("cost") for result in results if result.get("cost") is not None]
+    return {
+        "selected_arms": len(results),
+        "total_model_tokens": tokens,
+        "total_model_api_calls": api_calls,
+        "reported_model_cost": round(sum(float(cost) for cost in costs), 10) if costs else None,
+    }
+
+
+def _run_job(job_id: str, request: RunRequest) -> None:
+    functions: dict[str, Callable[[RunRequest, Callable[[str], None]], dict[str, Any]]] = {}
+    if request.petite:
+        functions["petite"] = _petite_arm
+    if request.jina:
+        functions["jina"] = _jina_arm
+    if request.web_search:
+        functions["web_search"] = _web_search_arm
+
+    def run_one(name: str, function: Callable[..., dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        _set_arm(job_id, name, status="running", message="starting")
+        try:
+            result = function(request, lambda message: _set_arm(job_id, name, message=message))
+            return name, {"status": "done", "message": "complete", "result": result}
+        except Exception as error:  # surfaced in the UI, without exposing the key
+            return name, {"status": "error", "message": f"{type(error).__name__}: {error}"}
+
+    futures = [_workers.submit(run_one, name, function) for name, function in functions.items()]
+    for future in as_completed(futures):
+        name, result = future.result()
+        _set_arm(job_id, name, **result)
+
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job["status"] = "complete"
+            job["finished_at"] = datetime.now(timezone.utc).isoformat()
+            job["summary"] = _summary(job)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> HTMLResponse:
+    return HTMLResponse(PAGE)
+
+
+@app.post("/api/models")
+async def models(request: ModelsRequest) -> dict[str, Any]:
+    try:
+        body, _ = http_request(
+            "GET",
+            "https://openrouter.ai/api/v1/models",
+            headers={"Authorization": f"Bearer {request.openrouter_api_key}"},
+            timeout=60,
+        )
+        data = json.loads(body)
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    values = []
+    for item in data.get("data", []):
+        if item.get("id"):
+            values.append({"id": item["id"], "name": item.get("name") or item["id"]})
+    values.sort(key=lambda value: value["id"])
+    return {"models": values}
+
+
+@app.post("/api/run")
+async def run(request: RunRequest) -> dict[str, str]:
+    parsed = urlparse(request.url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=422, detail="url must be an absolute http(s) URL")
+    if not (request.petite or request.jina or request.web_search):
+        raise HTTPException(status_code=422, detail="select at least one comparison")
+    job_id = f"job_{uuid4().hex[:12]}"
+    arms = {
+        name: {"status": "queued", "message": "waiting"}
+        for name, enabled in (
+            ("petite", request.petite),
+            ("jina", request.jina),
+            ("web_search", request.web_search),
+        )
+        if enabled
+    }
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "id": job_id,
+            "status": "running",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "url": request.url,
+            "prompt": request.prompt,
+            "model": request.model,
+            "arms": arms,
+        }
+    _workers.submit(_run_job, job_id, request)
+    return {"job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+async def job(job_id: str) -> dict[str, Any]:
+    with _jobs_lock:
+        value = _jobs.get(job_id)
+        if value is None:
+            raise HTTPException(status_code=404, detail="unknown job")
+        return value
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8090)
+    args = parser.parse_args()
+    import uvicorn
+
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
