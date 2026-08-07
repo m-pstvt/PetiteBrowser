@@ -45,8 +45,14 @@ def _clean_link_label(value: str) -> str:
 
 
 def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] | None = None,
-                             max_phrases: int = 9) -> str:
-    """Replace page-wide repeated prose with conservatively estimated indexes."""
+                             max_phrases: int = 9,
+                             phrases: dict[str, str] | None = None) -> str:
+    """Replace repeated prose with indexes, optionally stable for the session.
+
+    ``phrases`` is the session glossary (``~N`` -> phrase). Existing entries
+    are reused without another glossary line; only newly allocated entries are
+    announced in this response.
+    """
     lines = markdown.splitlines()
     eligible = [
         index for index, line in enumerate(lines)
@@ -54,6 +60,15 @@ def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] 
         and "[block;" not in line
         and not line.lstrip().startswith(("- Shared:", "- Repeated items"))
     ]
+    session_phrases = phrases if phrases is not None else {}
+    existing = sorted(session_phrases.items(), key=lambda item: len(PHRASE_WORD.findall(item[1])), reverse=True)
+    for reference, phrase in existing:
+        if not phrase:
+            continue
+        pattern = re.compile(r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, phrase.split())) + r"(?![A-Za-z])", re.I)
+        for index in eligible:
+            lines[index] = pattern.sub(reference, lines[index])
+
     occurrences: dict[tuple[str, ...], int] = {}
     spellings: dict[tuple[str, ...], str] = {}
 
@@ -93,15 +108,19 @@ def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] 
 
     selected: list[tuple[str, str]] = []
     selected_keys: list[tuple[str, ...]] = []
+    existing_keys = [tuple(word.casefold() for word in PHRASE_WORD.findall(phrase)) for _, phrase in existing]
+    numeric_indexes = [int(reference[1:]) for reference, _ in existing if re.fullmatch(r"~\d+", reference)]
+    next_index = max(numeric_indexes, default=0) + 1
     for _, _, key in candidates:
         if len(selected) >= max_phrases:
             break
         # Overlapping dictionary entries make decoding harder and usually
         # double-count the same saving. Keep the strongest one only.
         joined = " ".join(key)
-        if any(joined in " ".join(other) or " ".join(other) in joined for other in selected_keys):
+        if any(joined in " ".join(other) or " ".join(other) in joined for other in [*existing_keys, *selected_keys]):
             continue
-        reference = f"~{len(selected) + 1}"
+        reference = f"~{next_index}"
+        next_index += 1
         phrase = spellings[key]
         pattern = re.compile(r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, phrase.split())) + r"(?![A-Za-z])", re.I)
         replaced = 0
@@ -112,13 +131,12 @@ def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] 
             continue
         selected.append((reference, phrase))
         selected_keys.append(key)
+        session_phrases[reference] = phrase
 
-    if not selected:
-        return markdown
     if media:
         replacements = [
             (reference, re.compile(r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, phrase.split())) + r"(?![A-Za-z])", re.I))
-            for reference, phrase in selected
+            for reference, phrase in [*existing, *selected]
         ]
         for index in eligible:
             parts = lines[index].split(" · ")
@@ -138,9 +156,10 @@ def _factor_repeated_phrases(markdown: str, *, media: dict[str, dict[str, Any]] 
                 suffix = part[handle_start:]
                 parts[part_index] = f"{prefix.group(1) if prefix else ''}{preview} {suffix}"
             lines[index] = " · ".join(parts)
-    glossary = "[phrases: " + " · ".join(f"{reference}={phrase}" for reference, phrase in selected) + "]"
-    insert_at = next((index + 1 for index, line in enumerate(lines) if line.startswith("[revision:")), 1)
-    lines[insert_at:insert_at] = [glossary]
+    if selected:
+        glossary = "[phrases: " + " · ".join(f"{reference}={phrase}" for reference, phrase in selected) + "]"
+        insert_at = next((index + 1 for index, line in enumerate(lines) if line.startswith("[revision:")), 1)
+        lines[insert_at:insert_at] = [glossary]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -209,6 +228,7 @@ class V2Session:
     stable_link_labels: dict[str, str] = field(default_factory=dict)
     link_ids_by_url: dict[str, str] = field(default_factory=dict)
     introduced_links: set[str] = field(default_factory=set)
+    phrases: dict[str, str] = field(default_factory=dict)
 
 
 class V2SessionService:
@@ -2072,7 +2092,8 @@ class V2SessionService:
                     lines.append(f"{'  ' * max(0, depth - minimum_depth)}- {label}{suffix}")
             lines.append("- Continue [scroll]")
         session.page.text = text_handles
-        return _factor_repeated_phrases("\n".join(lines).rstrip() + "\n", media=session.page.media)
+        return _factor_repeated_phrases("\n".join(lines).rstrip() + "\n", media=session.page.media,
+                                        phrases=session.phrases)
 
     async def projection(self, session_id: str, page_id: str, *, max_items: int = 12) -> str:
         """Return the canonical geometry-backed V2 Markdown projection."""

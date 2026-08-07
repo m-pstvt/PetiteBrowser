@@ -1079,6 +1079,35 @@ def test_v2_page_phrase_index_factors_repetition_across_unrelated_blocks():
     assert "~1 $500 on select premium… [m1] [l1]" in output
 
 
+def test_v2_page_phrase_index_reuses_session_tags_without_repeating_glossary():
+    source = """# Offers
+
+[revision:1]
+
+- Save up to $500 on grills [l1]
+- Save up to $100 on tools [l2]
+- Save up to $70 on storage [l3]
+- Save up to $40 on paint [l4]
+- Save up to $30 on fans [l5]
+- Save up to $20 on lights [l6]
+- Save up to $10 on keys [l7]
+- Save up to $5 on paint [l8]
+"""
+    phrases = {}
+    first = _factor_repeated_phrases(source, phrases=phrases)
+    second = _factor_repeated_phrases("""# More offers
+
+[revision:2]
+
+- Save up to $9 on one item [l6]
+""", phrases=phrases)
+
+    assert phrases["~1"] == "Save up to"
+    assert "[phrases: ~1=Save up to]" in first
+    assert "~1 $9 on one item" in second
+    assert "[phrases:" not in second
+
+
 def test_v2_page_phrase_index_rejects_non_saving_short_repetition():
     source = """# Offers
 
