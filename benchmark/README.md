@@ -115,7 +115,7 @@ Start the V2 API first, then start the dashboard:
 .venv/bin/python benchmark/test_page.py
 ```
 
-Open <http://127.0.0.1:8090>. Enter an OpenRouter key, optionally a Jina key,
+Open <http://127.0.0.1:8090>. Enter an OpenRouter key, optionally a Jina key or Hyperbrowser key,
 choose a model, URL, task, and comparison arms. The dashboard runs selected
 arms as background jobs and reports progress, model tokens, provider-reported
 cost, elapsed time, and arm-specific metadata. Keys are held in memory only;

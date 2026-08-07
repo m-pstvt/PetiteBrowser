@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a local Petite Browser/Jina/OpenRouter comparison dashboard."""
+"""Serve a local Petite Browser/Jina/OpenRouter/Hyperbrowser comparison dashboard."""
 
 from __future__ import annotations
 
@@ -46,9 +46,12 @@ class RunRequest(BaseModel):
     petite: bool = True
     jina: bool = True
     web_search: bool = True
+    hyperbrowser: bool = False
     petite_server: str = Field(default="http://127.0.0.1:8000", max_length=500)
     max_steps: int = Field(default=12, ge=1, le=30)
     jina_api_key: str = Field(default="", max_length=500)
+    hyperbrowser_api_key: str = Field(default="", max_length=500)
+    hyperbrowser_model: str = Field(default="gemini-2.5-flash", min_length=1, max_length=100)
     openrouter_api_key: str = Field(min_length=1, max_length=500)
 
 
@@ -260,6 +263,98 @@ def _web_search_arm(request: RunRequest, status: Callable[[str], None]) -> dict[
     }
 
 
+def _hyperbrowser_request(
+    method: str,
+    path: str,
+    *,
+    api_key: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    """Call Hyperbrowser's REST API without requiring its Python SDK."""
+    raw, _ = http_request(
+        method,
+        f"https://api.hyperbrowser.ai/api/{path.lstrip('/')}",
+        payload=payload,
+        headers={"x-api-key": api_key},
+        timeout=timeout,
+    )
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"Hyperbrowser returned invalid JSON: {raw[:500]}") from error
+
+
+def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
+    """Run Hyperbrowser's hosted Browser-Use agent as a provider baseline.
+
+    Hyperbrowser runs its own supported model and returns a final result and
+    step trace, rather than OpenRouter token usage. This is therefore an
+    infrastructure/agent baseline, not a same-model token comparison.
+    """
+    started = time.monotonic()
+    api_key = request.hyperbrowser_api_key.strip() or os.environ.get("HYPERBROWSER_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("HYPERBROWSER_API_KEY is required for the Hyperbrowser comparison")
+
+    status("starting Hyperbrowser Browser-Use")
+    task = (
+        f"Open {request.url}. Complete this task: {request.prompt}. "
+        "Use only the supplied site and return a concise answer supported by the page."
+    )
+    started_task = _hyperbrowser_request(
+        "POST",
+        "task/browser-use",
+        api_key=api_key,
+        payload={
+            "task": task,
+            "llm": request.hyperbrowser_model,
+            "maxSteps": request.max_steps,
+            "useVision": False,
+            "useVisionForPlanner": False,
+        },
+        timeout=120,
+    )
+    job_id = started_task.get("jobId")
+    if not job_id:
+        raise RuntimeError(f"Hyperbrowser did not return a job ID: {started_task}")
+
+    status(f"Hyperbrowser task {job_id[:12]} running")
+    deadline = time.monotonic() + max(180, request.max_steps * 45)
+    current_status = "pending"
+    while time.monotonic() < deadline:
+        state = _hyperbrowser_request(
+            "GET", f"task/browser-use/{job_id}/status", api_key=api_key, timeout=60
+        )
+        current_status = str(state.get("status") or "unknown")
+        status(f"Hyperbrowser: {current_status}")
+        if current_status in {"completed", "failed", "stopped"}:
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("Hyperbrowser task timed out")
+
+    result = _hyperbrowser_request(
+        "GET", f"task/browser-use/{job_id}", api_key=api_key, timeout=60
+    )
+    data = result.get("data") or {}
+    steps = data.get("steps") or []
+    status("Hyperbrowser task complete" if current_status == "completed" else f"Hyperbrowser task {current_status}")
+    return {
+        "answer": data.get("finalResult") or "",
+        "usage": asdict(Usage()),
+        "usage_by_call": [],
+        "cost": None,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "provider": "hyperbrowser_browser_use",
+        "provider_status": current_status,
+        "hyperbrowser_job_id": job_id,
+        "hyperbrowser_steps": len(steps),
+        "hyperbrowser_live_url": started_task.get("liveUrl"),
+        "hyperbrowser_note": "Hosted Browser-Use model; token usage is not reported by this API.",
+    }
+
+
 def _summary(job: dict[str, Any]) -> dict[str, Any]:
     results = [arm.get("result") or {} for arm in job["arms"].values()]
     tokens = sum(int((result.get("usage") or {}).get("total_tokens", 0)) for result in results)
@@ -281,6 +376,8 @@ def _run_job(job_id: str, request: RunRequest) -> None:
         functions["jina"] = _jina_arm
     if request.web_search:
         functions["web_search"] = _web_search_arm
+    if request.hyperbrowser:
+        functions["hyperbrowser"] = _hyperbrowser_arm
 
     def run_one(name: str, function: Callable[..., dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         _set_arm(job_id, name, status="running", message="starting")
@@ -333,7 +430,7 @@ async def run(request: RunRequest) -> dict[str, str]:
     parsed = urlparse(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=422, detail="url must be an absolute http(s) URL")
-    if not (request.petite or request.jina or request.web_search):
+    if not (request.petite or request.jina or request.web_search or request.hyperbrowser):
         raise HTTPException(status_code=422, detail="select at least one comparison")
     job_id = f"job_{uuid4().hex[:12]}"
     arms = {
@@ -342,6 +439,7 @@ async def run(request: RunRequest) -> dict[str, str]:
             ("petite", request.petite),
             ("jina", request.jina),
             ("web_search", request.web_search),
+            ("hyperbrowser", request.hyperbrowser),
         )
         if enabled
     }
