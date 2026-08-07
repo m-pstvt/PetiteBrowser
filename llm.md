@@ -1,106 +1,45 @@
-# Using Petite Browser V2
+# Petite Browser V2
 
-Petite Browser is a Markdown-first, read-only browser for LLMs. It returns a
-compact map of rendered primary content, then lets you retrieve only the
-content or metadata needed for the task.
+Markdown-first, read-only web access. Indentation shows ownership. Labels such as `section`, `block`, `menu`, `options`, and `item` describe layout; they are not actions.
 
-Keep the `X-Session-Id` and `X-Page-Id` headers from every response. A page ID
-changes after following a link or expanding a control. Send `X-Session-Id` on
-all subsequent requests.
+## Handles
+
+`[lN]` link · `[tN;w:N]` text · `[bN]` disclosure · `[mN]` media · `[nN]` hidden navigation · `[qN]` site search · `[xN]` deferred items · `[iN]` item · `[fN]` form · `[scroll]` next viewport. Never invent IDs. A bare repeated `[lN]` keeps its earlier label/URL. Replace any `~N` phrase alias using the response glossary; aliases stay stable in the session.
+
+Keep `X-Session-Id` on every request and use the latest `X-Page-Id`. Links last for the session; other IDs belong to the current page. Scrolling keeps the page revision and old IDs valid. Sessions expire after five minutes.
 
 ## Start
 
-Create a session with:
-
-```text
+```http
 POST /v2/sessions
 {"url":"https://example.com"}
+Accept: text/markdown
 ```
 
-Send `Accept: text/markdown`. The response is Markdown, not JSON. It starts
-with a compact legend and may contain these scoped opaque handles:
+## Actions
 
-- `[lN]` — followable link.
-- `[tN;w:N]` — deferred text with total word count.
-- `[bN]` — expandable disclosure, such as product details.
-- `[mN]` — media asset.
-- `[nN]` — deferred navigation tree (for example, a hidden mega-menu).
-- `[qN]` — site-search input. Submit a query to the site-search endpoint.
-- `[xN]` — deferred section/items. Resolve `xN`, zero-based `xN(index,count)`, or `xN(all)`.
-- `[scroll]` — resolve alone to advance one viewport; it keeps the current
-  page revision and prior handles valid.
+Follow: `POST /v2/pages/{page}/links/lN/follow`
 
-Never invent a handle. Link handles remain valid for the session; other handles
-apply to the current page. After a link is introduced as `Label [lN]`, a later
-bare `[lN]` means that same link at its current position.
-When a response contains `[phrases: ~1=some phrase]`, replace each later `~1`
-with that phrase while reading. Phrase indexes stay stable for the session; a glossary is
-emitted only when new indexes are introduced.
-Useful images appear in place as `alt text [mN]`; a linked image may also have
-`[lN]`. Resolve `mN` for its full alt text, dimensions, and source URL.
+Expand: `POST /v2/pages/{page}/controls/bN/expand`
 
-## Efficient workflow
+Read exact text (up to 100 words per call): `GET /v2/pages/{page}/text/tN?start_word=0&word_count=100`
 
-1. Read the initial map for title, nearby facts, repeated cards, and labelled
-   deferred sections.
-2. Follow a displayed product/article link only when the destination is needed:
+Get item details (1–20): `POST /v2/pages/{page}/items` with `{"ids":["iN"]}`
 
-   ```text
-   POST /v2/pages/{page_id}/links/l31/follow
-   ```
+Resolve several IDs (1–20): `POST /v2/pages/{page}/resolve` with `{"ids":["lN","tN","mN","xN(0,5)"]}`. Use `xN`, `xN(start,count)`, or `xN(all)` for deferred items; use `scroll` alone for the next viewport.
 
-3. Expand a relevant disclosure, rather than requesting all hidden content:
+Open hidden navigation: `GET /v2/pages/{page}/navigation/nN`
 
-   ```text
-   POST /v2/pages/{page_id}/controls/b9/expand
-   ```
+Search the full page model (text, links, media, controls, forms, below-viewport content): `GET /v2/pages/{page}/search?query=word`
 
-4. Retrieve deferred prose by range when needed:
+Run site search: `POST /v2/pages/{page}/search/qN` with `{"query":"..."}`
 
-   ```text
-   GET /v2/pages/{page_id}/text/t6?start_word=0&word_count=100
-   ```
+Media details: `GET /v2/pages/{page}/media/mN`
 
-5. Search the stored page model for a phrase. This covers visible and
-   below-viewport text, useful image alt text and source metadata, link labels
-   and targets, disclosure labels, and form labels/options:
+Forms: `GET /v2/pages/{page}/forms/fN`; submit only when the task requires it.
 
-   ```text
-   GET /v2/pages/{page_id}/search?query=dimensions
-   ```
+Diagnostics: `/v2/pages/{page}/source?format=md` or `format=html`.
 
-   A single match returns the relevant passage or asset; several matches return
-   compact choices with their available handles.
+## Strategy
 
-6. Resolve multiple handles in one request when you need full URLs, text, or
-   media metadata together:
-
-   ```text
-   POST /v2/pages/{page_id}/resolve
-   {"ids":["l31","t6","m4","x2(12,5)"]}
-   ```
-
-7. Use a displayed site-search handle with a query when the task requires a
-   new search on the current website:
-
-   ```text
-   POST /v2/pages/{page_id}/search/q1
-   {"query":"Fulton coffee table"}
-   ```
-
-## Rules of thumb
-
-- Treat nearby indented facts as belonging to their nearest heading/card.
-- The primary results/feed block may list up to 100 titles and links; only its
-  visible items retain full details.
-- A compact prose preview is a recall hint; use its `tN` handle for exact text.
-- Prefer the headline/product link on a repeated card.
-- Do not infer a price, rating, delivery fee, or URL from an unlabeled value.
-  Request more context when it matters.
-- Ignore menus, filters, and generic controls unless an explicitly exposed
-  handle is relevant to the task.
-- Use the compact `Routes:` line for primary sections; open `nN` only when the
-  needed route is hidden in the larger navigation tree.
-- Use 1–20 IDs with `/resolve`; it is cheaper than several individual calls.
-
-Sessions expire after five minutes of inactivity.
+Read the first map. Follow only relevant links. Prefer nearby text and card fields. Use `tN` for exact prose, `iN` for product/card details, `search` for buried facts, `resolve` to batch lookups, and `xN`/`scroll` for deferred content. Do not infer unlabeled prices, ratings, fees, or URLs. Ignore menus and filters unless needed.
