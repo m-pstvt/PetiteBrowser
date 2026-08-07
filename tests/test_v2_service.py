@@ -873,6 +873,30 @@ def test_v2_carousel_shell_keeps_nested_cards_and_sibling_cta_separate():
     run(service.close_all())
 
 
+def test_v2_projection_rejoins_split_currency_price_spans():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "", "state": "visible",
+        "rect": [0, 0, 800, 600], "children": [{
+            "tag": "group", "sourceTag": "div", "label": "", "text": "", "state": "visible",
+            "rect": [0, 0, 400, 80], "children": [
+                {"tag": "span", "sourceTag": "span", "text": "£", "label": "", "state": "visible", "rect": [0, 0, 10, 20], "children": []},
+                {"tag": "span", "sourceTag": "span", "text": "21", "label": "", "state": "visible", "rect": [10, 0, 20, 20], "children": []},
+                {"tag": "span", "sourceTag": "span", "text": ".", "label": "", "state": "visible", "rect": [30, 0, 4, 20], "children": []},
+                {"tag": "span", "sourceTag": "span", "text": "69", "label": "", "state": "visible", "rect": [34, 0, 20, 20], "children": []},
+            ],
+        }],
+    }
+
+    output = service._markdown(session)
+
+    assert "£21.69" in output
+    assert "21 . 69" not in output
+    assert "- ." not in output
+    run(service.close_all())
+
+
 def test_v2_repeating_carousel_diffs_template_and_uses_accessible_product_titles():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

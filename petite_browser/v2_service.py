@@ -1154,6 +1154,12 @@ class V2SessionService:
         def semantic_value(value: str) -> str:
             """Remove control prose while retaining the fact it describes."""
             value = " ".join((value or "").split())
+            # Retail price widgets frequently split currency into separate
+            # spans (symbol, whole, decimal, fraction). Normalize the spaces
+            # here so the geometry projection never emits ``21 . 69``.
+            value = value.replace("&pound;", "£").replace("&euro;", "€").replace("&#36;", "$")
+            value = re.sub(r"([£$€])\s+(?=\d)", r"\1", value)
+            value = re.sub(r"(?<=\d)\s*\.\s*(?=\d{2}(?:\D|$))", ".", value)
             if re.fullmatch(r"\d+\s*/\s*\d+", value):
                 return ""
             navigation = re.fullmatch(r"select to navigate to\s+(.+)", value, re.I)
@@ -1221,7 +1227,32 @@ class V2SessionService:
                 for child in current.get("children", []):
                     visit(child)
             visit(node)
-            return values
+
+            # Join adjacent fragments from price widgets without flattening
+            # unrelated text in the same container. Amazon commonly exposes
+            # ``£``, ``21``, ``.``, ``69`` as four sibling spans.
+            merged: list[str] = []
+            index = 0
+            while index < len(values):
+                current = values[index]
+                if current in {"£", "$", "€"} and index + 1 < len(values) and re.fullmatch(r"\d[\d,]*", values[index + 1]):
+                    current += values[index + 1]
+                    index += 1
+                if (index + 2 < len(values)
+                        and re.fullmatch(r"(?:[£$€])?\d[\d,]*", current)
+                        and values[index + 1] == "."
+                        and re.fullmatch(r"\d{2}", values[index + 2])):
+                    current += f".{values[index + 2]}"
+                    index += 2
+                elif (index + 2 < len(values)
+                      and re.fullmatch(r"\d[\d,]*", current)
+                      and values[index + 1] == "."
+                      and re.fullmatch(r"\d{2}", values[index + 2])):
+                    current += f".{values[index + 2]}"
+                    index += 2
+                merged.append(current)
+                index += 1
+            return merged
 
         def citation_fragment(value: str) -> bool:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
@@ -1865,10 +1896,60 @@ class V2SessionService:
                     f"[{handle_id};items:{len(members)}]"
                 )
 
+        def merge_price_children(children: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """Join adjacent currency/decimal spans from retail price widgets."""
+            merged: list[dict[str, Any]] = []
+            index = 0
+            while index < len(children):
+                run: list[dict[str, Any]] = []
+                values: list[str] = []
+                cursor = index
+                while cursor < len(children):
+                    child = children[cursor]
+                    child_values = local_values(child)
+                    if len(child_values) != 1 or child.get("children"):
+                        break
+                    candidate = child_values[0]
+                    if not (candidate in {"£", "$", "€"}
+                            or re.fullmatch(r"\d[\d,]*", candidate)
+                            or candidate == "."
+                            or re.fullmatch(r"\d{2}", candidate)):
+                        break
+                    run.append(child)
+                    values.append(candidate)
+                    cursor += 1
+                    if len(values) >= 3 and values[-2] == "." and re.fullmatch(r"\d{2}", values[-1]):
+                        break
+                if len(values) >= 3 and values[-2] == "." and re.fullmatch(r"\d{2}", values[-1]):
+                    start = 0
+                    if values[0] in {"£", "$", "€"}:
+                        start = 1
+                    if start < len(values) - 2 and re.fullmatch(r"\d[\d,]*", values[start]):
+                        text = "".join(values)
+                        rects = [(list(item.get("rect") or []) + [0, 0, 0, 0])[:4] for item in run]
+                        left = min(rect[0] for rect in rects)
+                        top = min(rect[1] for rect in rects)
+                        right = max(rect[0] + rect[2] for rect in rects)
+                        bottom = max(rect[1] + rect[3] for rect in rects)
+                        merged.append({
+                            "tag": "span", "sourceTag": "span", "label": "", "text": text,
+                            "contentText": text, "state": run[0].get("state", "visible"),
+                            "rect": [left, top, right - left, bottom - top],
+                            "link_id": run[0].get("link_id"), "href": run[0].get("href", ""),
+                            "children": [],
+                        })
+                        index = cursor
+                        continue
+                merged.append(children[index])
+                index += 1
+            return merged
+
         def emit_children(node: dict[str, Any], depth: int) -> None:
             repeats = usable_repeats(node)
             repeat_for_child: dict[int, dict[str, Any]] = {}
-            children = node.get("children", [])
+            children = list(node.get("children", []))
+            if not repeats:
+                children = merge_price_children(children)
             for repeat in repeats:
                 indexes = repeat.get("indexes", list(range(len(children))))
                 for child_index in indexes:
@@ -1967,7 +2048,7 @@ class V2SessionService:
                 emit_children(node, depth)
                 return
             value = semantic_value(node.get("label") or node.get("text") or "")
-            if citation_fragment(value):
+            if citation_fragment(value) or re.fullmatch(r"[.,:;|·›]+", value):
                 value = ""
             tag = source_tag
             if tag == "img":
