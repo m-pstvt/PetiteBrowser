@@ -114,6 +114,22 @@ def test_v2_service_creates_markdown_without_ocr():
     run(service.close_all())
 
 
+def test_v2_service_does_not_expose_carousel_tabs_as_expand_controls():
+    class CarouselBrowser(FakeV2Browser):
+        async def sampled_accordion_controls(self):
+            return [
+                {"label": "1", "selector": "[data-slide=1]", "kind": "carousel", "rect": [20, 100, 20, 20]},
+                {"label": "2", "selector": "[data-slide=2]", "kind": "carousel", "rect": [45, 100, 20, 20]},
+            ]
+
+    service = V2SessionService(browser_factory=CarouselBrowser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, output = run(service.create(url="https://example.test"))
+
+    assert "[b1]" not in output
+    assert session.page.controls == {}
+    run(service.close_all())
+
+
 def test_v2_site_search_exposes_q_handle_and_returns_new_revision():
     class SearchBrowser(FakeV2Browser):
         def __init__(self, **kwargs):

@@ -264,6 +264,10 @@ class V2SessionService:
         controls: dict[str, dict[str, Any]] = {}
         seen_control_targets: set[str] = set()
         for control in await browser.sampled_accordion_controls():
+            # bN is reserved for expandable/disclosure content. Tabs and
+            # carousel slide selectors cannot be expanded through this API.
+            if control.get("kind", "disclosure") != "disclosure":
+                continue
             if (not control.get("in_content", True) or control.get("filter_context") or control.get("landmark") in {"nav", "footer"}
                     or control.get("href") or control.get("raw_href")):
                 continue

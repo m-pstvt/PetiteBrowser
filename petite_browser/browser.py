@@ -1054,7 +1054,8 @@ class BrowserSession:
                 const interactive = control.matches('button, a, summary, input, [role="button"], [role="tab"], [aria-controls], [data-accordion-trigger], [data-view], [class*=drop-zone-toggle i]');
                 if (!interactive) return [];
                 const accordionTrigger = control.tagName === "SUMMARY" || control.hasAttribute("data-accordion-trigger") || control.hasAttribute("data-view") || /accordion|drop-zone-toggle|support-row-toggle/i.test(`${control.getAttribute("data-testid") || ""} ${control.getAttribute("data-test") || ""} ${control.className || ""}`);
-                const kind = expanded !== null || accordionTrigger || /\s[+＋]$/.test(rawLabel) ? "disclosure" : (role === "tab" ? "tab" : "");
+                const carousel = !!control.closest('[role="tablist"], [aria-roledescription="carousel"], [class*="carousel" i], [class*="swiper" i], [class*="slick" i], [class*="splide" i], [data-testid*="carousel" i], [data-testid*="slider" i]');
+                const kind = carousel ? "carousel" : (expanded !== null || accordionTrigger || /\s[+＋]$/.test(rawLabel) ? "disclosure" : (role === "tab" ? "tab" : ""));
                 // Controls are cheap handles. Inspect rendered controls across
                 // the document, not just the initial viewport, so a collapsed
                 // details panel remains queryable when its heading is deferred.
