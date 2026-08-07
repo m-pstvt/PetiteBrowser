@@ -111,13 +111,15 @@ function metricTable(result) {
   if (result.provider_status != null) values.push(['Provider status', result.provider_status]);
   if (result.hyperbrowser_steps != null) values.push(['Browser-Use steps', result.hyperbrowser_steps]);
   if (result.hyperbrowser_live_url) values.push(['Live session', result.hyperbrowser_live_url]);
+  if (result.hyperbrowser_credits != null) values.push(['Hyperbrowser credits', result.hyperbrowser_credits]);
+  if (result.hyperbrowser_cost_usd != null) values.push(['Hyperbrowser cost', `$${result.hyperbrowser_cost_usd}`]);
   for (const [key, value] of values) { const row = table.insertRow(); row.insertCell().textContent = key; row.insertCell().textContent = value; }
   return table;
 }
 function renderResults(job) {
   if (job.status !== 'complete') return;
   $('results-card').hidden = false;
-  const summary = job.summary || {}; $('summary').textContent = `Selected arms: ${summary.selected_arms ?? 0} · Model tokens: ${summary.total_model_tokens ?? 0} · Reported cost: ${summary.reported_model_cost == null ? 'unreported' : '$' + summary.reported_model_cost}`;
+  const summary = job.summary || {}; $('summary').textContent = `Selected arms: ${summary.selected_arms ?? 0} · Model tokens: ${summary.total_model_tokens ?? 0} · Model cost: ${summary.reported_model_cost == null ? 'unreported' : '$' + summary.reported_model_cost} · Provider cost: ${summary.reported_provider_cost == null ? 'unreported' : '$' + summary.reported_provider_cost}`;
   $('results').replaceChildren(...Object.entries(job.arms || {}).map(([name, arm]) => {
     const card = document.createElement('article'); card.className = 'card result';
     const heading = document.createElement('h3'); heading.textContent = armNames[name] || name; card.append(heading);

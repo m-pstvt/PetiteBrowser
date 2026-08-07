@@ -289,74 +289,121 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
     """Run Hyperbrowser's hosted Browser-Use agent as a provider baseline.
 
     Hyperbrowser runs its own supported model and returns a final result and
-    step trace, rather than OpenRouter token usage. This is therefore an
-    infrastructure/agent baseline, not a same-model token comparison.
+    step trace, rather than OpenRouter token usage. An explicit browser
+    session lets us read the provider's ``creditsUsed`` value afterwards.
     """
     started = time.monotonic()
     api_key = request.hyperbrowser_api_key.strip() or os.environ.get("HYPERBROWSER_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("HYPERBROWSER_API_KEY is required for the Hyperbrowser comparison")
 
-    status("starting Hyperbrowser Browser-Use")
-    task = (
-        f"Open {request.url}. Complete this task: {request.prompt}. "
-        "Use only the supplied site and return a concise answer supported by the page."
-    )
-    started_task = _hyperbrowser_request(
-        "POST",
-        "task/browser-use",
-        api_key=api_key,
-        payload={
-            "task": task,
-            "llm": request.hyperbrowser_model,
-            "maxSteps": request.max_steps,
-            "useVision": False,
-            "useVisionForPlanner": False,
-        },
-        timeout=120,
-    )
-    job_id = started_task.get("jobId")
-    if not job_id:
-        raise RuntimeError(f"Hyperbrowser did not return a job ID: {started_task}")
-
-    status(f"Hyperbrowser task {job_id[:12]} running")
-    deadline = time.monotonic() + max(180, request.max_steps * 45)
-    current_status = "pending"
-    while time.monotonic() < deadline:
-        state = _hyperbrowser_request(
-            "GET", f"task/browser-use/{job_id}/status", api_key=api_key, timeout=60
+    session_id: str | None = None
+    try:
+        status("creating Hyperbrowser session")
+        session = _hyperbrowser_request(
+            "POST",
+            "session",
+            api_key=api_key,
+            payload={"acceptCookies": True},
+            timeout=120,
         )
-        current_status = str(state.get("status") or "unknown")
-        status(f"Hyperbrowser: {current_status}")
-        if current_status in {"completed", "failed", "stopped"}:
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError("Hyperbrowser task timed out")
+        session_id = session.get("id")
+        if not session_id:
+            raise RuntimeError(f"Hyperbrowser did not return a session ID: {session}")
 
-    result = _hyperbrowser_request(
-        "GET", f"task/browser-use/{job_id}", api_key=api_key, timeout=60
-    )
-    data = result.get("data") or {}
-    steps = data.get("steps") or []
-    status("Hyperbrowser task complete" if current_status == "completed" else f"Hyperbrowser task {current_status}")
-    return {
-        "answer": data.get("finalResult") or "",
-        # Hyperbrowser does not expose the managed agent's model-token
-        # accounting through this endpoint. Keep it unavailable rather than
-        # presenting fabricated zero usage.
-        "usage": {},
-        "usage_by_call": [],
-        "cost": None,
-        "usage_unreported": True,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
-        "provider": "hyperbrowser_browser_use",
-        "provider_status": current_status,
-        "hyperbrowser_job_id": job_id,
-        "hyperbrowser_steps": len(steps),
-        "hyperbrowser_live_url": started_task.get("liveUrl"),
-        "hyperbrowser_note": "Hosted Browser-Use model; token usage is not reported by this API.",
-    }
+        status("starting Hyperbrowser Browser-Use")
+        task = (
+            f"Open {request.url}. Complete this task: {request.prompt}. "
+            "Use only the supplied site and return a concise answer supported by the page."
+        )
+        started_task = _hyperbrowser_request(
+            "POST",
+            "task/browser-use",
+            api_key=api_key,
+            payload={
+                "task": task,
+                "llm": request.hyperbrowser_model,
+                "maxSteps": request.max_steps,
+                "useVision": False,
+                "useVisionForPlanner": False,
+                "sessionId": session_id,
+                "keepBrowserOpen": True,
+            },
+            timeout=120,
+        )
+        job_id = started_task.get("jobId")
+        if not job_id:
+            raise RuntimeError(f"Hyperbrowser did not return a job ID: {started_task}")
+
+        status(f"Hyperbrowser task {job_id[:12]} running")
+        deadline = time.monotonic() + max(180, request.max_steps * 45)
+        current_status = "pending"
+        while time.monotonic() < deadline:
+            state = _hyperbrowser_request(
+                "GET", f"task/browser-use/{job_id}/status", api_key=api_key, timeout=60
+            )
+            current_status = str(state.get("status") or "unknown")
+            status(f"Hyperbrowser: {current_status}")
+            if current_status in {"completed", "failed", "stopped"}:
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError("Hyperbrowser task timed out")
+
+        result = _hyperbrowser_request(
+            "GET", f"task/browser-use/{job_id}", api_key=api_key, timeout=60
+        )
+        data = result.get("data") or {}
+        steps = data.get("steps") or []
+
+        # Session details expose provider billing information. This is
+        # intentionally separate from model-token cost in the dashboard.
+        billing = _hyperbrowser_request(
+            "GET", f"session/{session_id}", api_key=api_key, timeout=60
+        )
+        credits = billing.get("creditsUsed")
+        credits_number: float | None = None
+        cost_usd: float | None = None
+        if credits is not None:
+            try:
+                credits_number = float(credits)
+                cost_usd = credits_number * 0.001
+            except (TypeError, ValueError):
+                credits_number = None
+
+        status("Hyperbrowser task complete" if current_status == "completed" else f"Hyperbrowser task {current_status}")
+        result_payload = {
+            "answer": data.get("finalResult") or "",
+            # Hyperbrowser does not expose the managed agent's model-token
+            # accounting through this endpoint.
+            "usage": {},
+            "usage_by_call": [],
+            "cost": None,
+            "usage_unreported": True,
+            "provider": "hyperbrowser_browser_use",
+            "provider_status": current_status,
+            "provider_cost": cost_usd,
+            "hyperbrowser_job_id": job_id,
+            "hyperbrowser_session_id": session_id,
+            "hyperbrowser_steps": len(steps),
+            "hyperbrowser_credits": credits_number,
+            "hyperbrowser_cost_usd": cost_usd,
+            "hyperbrowser_live_url": started_task.get("liveUrl"),
+            "hyperbrowser_note": "Managed agent token usage is unreported; provider cost comes from session creditsUsed.",
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        return result_payload
+    finally:
+        if session_id:
+            try:
+                status("stopping Hyperbrowser session")
+                _hyperbrowser_request(
+                    "PUT", f"session/{session_id}/stop", api_key=api_key, timeout=60
+                )
+            except Exception:
+                # The task result is still useful if cleanup races session
+                # expiry; the provider dashboard remains the source of truth.
+                pass
 
 
 def _summary(job: dict[str, Any]) -> dict[str, Any]:
@@ -364,11 +411,13 @@ def _summary(job: dict[str, Any]) -> dict[str, Any]:
     tokens = sum(int((result.get("usage") or {}).get("total_tokens", 0)) for result in results)
     api_calls = sum(int((result.get("usage") or {}).get("api_calls", 0)) for result in results)
     costs = [result.get("cost") for result in results if result.get("cost") is not None]
+    provider_costs = [result.get("provider_cost") for result in results if result.get("provider_cost") is not None]
     return {
         "selected_arms": len(results),
         "total_model_tokens": tokens,
         "total_model_api_calls": api_calls,
         "reported_model_cost": round(sum(float(cost) for cost in costs), 10) if costs else None,
+        "reported_provider_cost": round(sum(float(cost) for cost in provider_costs), 10) if provider_costs else None,
     }
 
 
