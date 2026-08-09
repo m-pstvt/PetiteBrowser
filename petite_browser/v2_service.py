@@ -2266,6 +2266,23 @@ class V2SessionService:
                     for image_value in image_tokens(node, table_values, include_links=True)[:6]:
                         lines.append(f"{'  ' * (depth + 1)}- {image_value}")
                 return
+            # A link can contain nested spans/groups (for example “8 C.F.R.
+            # §§” wrapping “1003.2(g)(4)”). Treat the complete rendered link
+            # as one atomic item so its label and handle are not lost when the
+            # wrapper itself is non-semantic.
+            if tag == "a" and node.get("children"):
+                direct_anchor = semantic_value(node.get("label") or node.get("text") or "")
+                anchor_values = dedupe_repeat_values([direct_anchor, *local_values(node)])
+                anchor_value = " ".join(anchor_values)
+                if anchor_value:
+                    link = node.get("link_id") or matching_descendant_link(node, anchor_value)
+                    introduced = bool(link and link in session.introduced_links)
+                    known = comparable(session.page.link_labels.get(link, "")) if link else ""
+                    shown = "" if introduced and comparable(anchor_value) == known else compact(anchor_value)
+                    suffix = link_suffix(link)
+                    if shown or suffix:
+                        lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
+                    return
             structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
             heading_child = next((child for child in node.get("children", []) if (child.get("sourceTag") or child.get("tag", "")).startswith("h") and local_values(child)), None)
             if not structural and not value and heading_child is not None:

@@ -670,7 +670,15 @@ class BrowserSession:
                 // separate nodes. They are navigation noise without a source.
                 if (/^(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)$/.test(directText)) directText = '';
                 const tag = element.tagName.toLowerCase();
-                const label = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
+                const rawLabel = clean(element.getAttribute('aria-label') || element.getAttribute('alt') || '');
+                // Drupal's external-link module adds this long aria label to
+                // every outbound-link icon. It is instructional boilerplate,
+                // not page content; retaining it makes each external link
+                // appear to contain the same sentence and hides the real link
+                // text. Keep the link itself and its handle, but drop the icon
+                // label from the content geometry.
+                const label = /^links to other government and non-government sites will typically appear/i.test(rawLabel)
+                    ? '' : rawLabel;
                 // Direct text plus recursively collected children changes
                 // inline order: "role in <a>Film</a> (1988)" becomes
                 // "role in (1988) Film". Preserve the rendered text of
