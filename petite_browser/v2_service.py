@@ -284,13 +284,24 @@ class V2SessionService:
             if target:
                 seen_control_targets.add(target)
             control_id = f"b{len(controls) + 1}"
-            controls[control_id] = {
+            entry = {
                 "id": control_id,
                 "label": control["label"],
                 "selector": control["selector"],
                 "kind": control.get("kind", "disclosure"),
                 "rect": control.get("rect", [0, 0, 0, 0]),
             }
+            # Render a compact preview of collapsed, content-bearing panels.
+            # The full text remains available through bN/tN; this gives the
+            # model useful facts such as dimensions without another call.
+            if len([item for item in controls.values() if item.get("preview")]) < 30:
+                try:
+                    preview = await browser.disclosure_text(control["selector"])
+                except Exception:
+                    preview = ""
+                if preview and control.get("expanded") != "true":
+                    entry["preview"] = preview
+            controls[control_id] = entry
         forms: dict[str, dict[str, Any]] = {}
         for form in await browser.visible_forms():
             form_id = f"f{len(forms) + 1}"
@@ -1268,6 +1279,25 @@ class V2SessionService:
         def citation_fragment(value: str) -> bool:
             return bool(re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", " ".join(value.split())))
 
+        def repeats_disclosure_preview(value: str) -> bool:
+            normalized = comparable(value)
+            if len(normalized) < 12:
+                return False
+            for preview in disclosure_preview_values:
+                if not preview:
+                    continue
+                if normalized == preview:
+                    return True
+                if normalized in preview or preview in normalized:
+                    # A tiny accordion label such as “Width: 90cm” may be
+                    # legitimately repeated in a longer visible paragraph.
+                    # Suppress only substantial overlap, so the preview does
+                    # not hide unrelated prose that happens to share a token.
+                    shorter, longer = sorted((len(normalized), len(preview)))
+                    if shorter / max(1, longer) >= 0.45:
+                        return True
+            return False
+
         def paragraph_value(node: dict[str, Any]) -> str:
             return " ".join((node.get("contentText") or " ".join(local_values(node))).split())
 
@@ -1674,6 +1704,14 @@ class V2SessionService:
         has_below_viewport = False
         emitted: set[tuple[int, int, int, int]] = set()
         response_links: set[str] = set()
+        disclosure_preview_values: list[str] = []
+        for control in session.page.controls.values():
+            preview = control.get("preview") or ""
+            disclosure_preview_values.extend(
+                comparable(" ".join(paragraph.split()))
+                for paragraph in re.split(r"\n\s*\n", preview)
+                if " ".join(paragraph.split())
+            )
 
         geometry_parents: dict[int, tuple[dict[str, Any], int]] = {}
 
@@ -1810,6 +1848,13 @@ class V2SessionService:
 
         def emit_control(control_id: str, control: dict[str, Any], depth: int) -> None:
             lines.append(f"{'  ' * depth}- {compact(control['label'])} [{control_id}]")
+            preview = control.get("preview") or ""
+            if preview:
+                for paragraph in re.split(r"\n\s*\n", preview):
+                    paragraph = " ".join(paragraph.split())
+                    if paragraph:
+                        disclosure_preview_values.append(comparable(paragraph))
+                        lines.append(f"{'  ' * (depth + 1)}- {compact(paragraph)}")
 
         def subtree_controls(node: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
             found: list[tuple[str, dict[str, Any]]] = []
@@ -2029,6 +2074,7 @@ class V2SessionService:
                     continue
                 if not kind and source_tag == "p" and value.get("state", "visible") == "visible":
                     merged: list[str] = []
+                    start_index = index
                     while index < len(ordered):
                         _, next_kind, _, next_value = ordered[index]
                         next_tag = (next_value.get("sourceTag") or next_value.get("tag")) if not next_kind else ""
@@ -2037,13 +2083,21 @@ class V2SessionService:
                                 or id(next_value) in repeat_for_child):
                             break
                         text = paragraph_value(next_value)
+                        # Accordion contents are temporarily present in the DOM
+                        # while their original geometry remains in the page map.
+                        # Do not emit that duplicate paragraph copy; the compact
+                        # preview under its bN control is the canonical location.
+                        if text and repeats_disclosure_preview(text) and not matching_descendant_link(next_value, text):
+                            index += 1
+                            continue
                         if text and (not merged or len(" ".join(merged + [text]).split()) <= 150):
                             merged.append(text)
                             index += 1
                             continue
                         break
-                    if merged:
-                        lines.append(f"{'  ' * depth}- {compact(' '.join(merged))}")
+                    if index > start_index:
+                        if merged:
+                            lines.append(f"{'  ' * depth}- {compact(' '.join(merged))}")
                         continue
                 if kind:
                     control_id, control = value
@@ -2090,6 +2144,27 @@ class V2SessionService:
                     emit_control(control_id, control, depth + 1)
                 return
             source_tag = node.get("sourceTag") or node.get("tag")
+            # A visible accordion often leaves its original definition-list or
+            # key/value geometry in the page map as well.  Compare the complete
+            # atomic group (label + value), not just the short dt label, and
+            # keep the bN preview as its canonical location.
+            if (source_tag in {"group", "dt", "dd"}
+                    and node.get("children")
+                    and not control_owners.get(id(node))):
+                grouped_value = " ".join(local_values(node)).strip()
+                if (grouped_value
+                        and repeats_disclosure_preview(grouped_value)
+                        and not matching_descendant_link(node, grouped_value)):
+                    return
+            if source_tag in {"dt", "dd"} and not control_owners.get(id(node)):
+                parent_info = geometry_parents.get(id(node))
+                parent = parent_info[0] if parent_info else None
+                grouped_value = " ".join(local_values(parent)).strip() if parent else ""
+                grouped_normalized = comparable(grouped_value)
+                if (grouped_normalized
+                        and any(grouped_normalized in preview for preview in disclosure_preview_values)
+                        and not matching_descendant_link(parent, grouped_value)):
+                    return
             # Repeat metadata describes this node's own children. Project
             # those families in place while retaining any unmatched siblings,
             # rather than allowing generic wrapper logic to flatten them.
@@ -2194,12 +2269,15 @@ class V2SessionService:
             if value and (structural or not node.get("children")):
                 descendant_link = matching_descendant_link(node, value)
                 link = node.get("link_id") or descendant_link
+                if repeats_disclosure_preview(value) and not link:
+                    value = ""
                 introduced = bool(link and link in session.introduced_links)
                 suffix = link_suffix(link)
                 known = comparable(session.page.link_labels.get(link, "")) if link else ""
                 shown = "" if introduced and comparable(value) == known else compact(value)
-                lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
-                depth += 1 if node.get("children") and structural else 0
+                if shown or suffix:
+                    lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
+                    depth += 1 if node.get("children") and structural else 0
                 # A paragraph's inline anchors are part of its prose, not
                 # separate child content. Their targets remain addressable if
                 # the paragraph itself is linked, while its full text is

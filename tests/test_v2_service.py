@@ -97,6 +97,7 @@ def test_v2_service_creates_markdown_without_ocr():
     assert "Repeated items [block; items:4; fields:image,text,price]" in output
     assert "Lamp" in output
     assert "  - Dimensions [b1]" in output
+    assert "Width: 90cm" in output
     assert "Main menu" not in output
     assert "Filters" not in output
     assert "Legal" not in output
