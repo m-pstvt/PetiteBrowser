@@ -1816,6 +1816,8 @@ class V2SessionService:
         top_routes = session.page.navigation.get("top", []) if include_chrome else []
         route_link_ids = {item["link_id"] for item in top_routes}
         route_labels = {item["link_id"]: item["label"] for item in top_routes}
+        if include_chrome and (top_routes or session.page.navigation.get("items") or session.page.searches):
+            lines.extend(("## Navigation", ""))
         if top_routes:
             lines.append("Routes: " + " · ".join(display_link(item["link_id"], item["label"]) for item in top_routes))
         if session.page.navigation.get("items"):
