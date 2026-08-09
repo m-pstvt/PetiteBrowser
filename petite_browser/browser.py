@@ -402,6 +402,9 @@ class BrowserSession:
                 const buttons = form ? [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')] : [];
                 const submit = buttons.find(button => /search|find|go/i.test(clean(button.innerText || button.value || button.getAttribute('aria-label'))));
                 if (submit) score += .20;
+                const formAction = form ? (form.getAttribute('action') || '') : '';
+                const formMethod = (form?.getAttribute('method') || 'get').toUpperCase();
+                const queryParam = name || 'q';
                 const isVisible = visible(field);
                 let opener = null;
                 if (!isVisible) {
@@ -424,6 +427,9 @@ class BrowserSession:
                     opener_selector: opener ? `[data-petite-browser-search-opener="${key}"]` : '',
                     form_selector: form ? `[data-petite-browser-search-form="${key}"]` : '',
                     submit_mode: submit ? 'button' : (form ? 'form' : 'enter'),
+                    form_action: formAction,
+                    form_method: formMethod,
+                    query_param: queryParam,
                     confidence: Math.min(1, Math.round(score * 100) / 100),
                     visible: isVisible,
                 });
@@ -520,7 +526,36 @@ class BrowserSession:
         await self.page.wait_for_timeout(500)
         after_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
         after_url = self.page.url
-        return {"url": after_url, "changed": after_url != before_url or after_text != before_text}
+        url_changed = after_url != before_url
+        changed = url_changed or after_text != before_text
+        has_search_url = bool(control.get("form_action"))
+        try:
+            has_search_url = has_search_url or bool(await self.page.evaluate(
+                """() => /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname) || [...new URLSearchParams(location.search).keys()].some(key => /^(?:q|query|search|term|keyword)$/i.test(key))"""
+            ))
+        except Exception:
+            pass
+        if (not url_changed and has_search_url
+                and (control.get("form_method") or "GET").upper() == "GET"):
+            # Some commerce forms handle Enter through client-side code without
+            # navigating. A GET action remains a reliable fallback contract.
+            action = control.get("form_action") or before_url
+            parameter = control.get("query_param") or "q"
+            fallback_url = await self.page.evaluate(
+                """({action, parameter, query}) => { const target = new URL(action || location.href, location.href); target.searchParams.set(parameter, query); return target.href; }""",
+                {"action": action, "parameter": parameter, "query": query},
+            )
+            if fallback_url:
+                if fallback_url != before_url:
+                    await self.navigate(fallback_url)
+                    after_url = self.page.url
+                    changed = after_url != before_url
+                else:
+                    # Repeating the query already present in the URL is still
+                    # a valid search request; let the service render a fresh
+                    # page revision instead of reporting it as unavailable.
+                    changed = True
+        return {"url": after_url, "changed": changed}
 
     async def set_form_values(self, fields: list[dict[str, Any]], values: dict[str, Any]) -> None:
         if self.page is None:

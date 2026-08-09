@@ -172,6 +172,37 @@ class SearchPage(FakePage):
         return None
 
 
+def test_execute_search_falls_back_to_get_search_url_when_submit_does_not_navigate():
+    class GetSearchPage(SearchPage):
+        def __init__(self):
+            super().__init__()
+            self.url = "https://example.test/search?q=old"
+
+        async def evaluate(self, script, *args):
+            if "URLSearchParams" in script:
+                return True
+            if "new URL" in script:
+                return "https://example.test/search?q=table+lamp"
+            return ""
+
+    session = BrowserSession()
+    page = GetSearchPage()
+    session.page = page
+
+    result = run(session.execute_search({
+        "field_selector": "[data-search-field]",
+        "submit_selector": "",
+        "opener_selector": "",
+        "form_selector": "[data-search-form]",
+        "form_method": "GET",
+        "query_param": "q",
+        "submit_mode": "form",
+    }, "table lamp"))
+
+    assert result["changed"] is True
+    assert page.goto_calls[-1][0] == "https://example.test/search?q=table+lamp"
+
+
 def test_execute_search_restores_an_offscreen_registered_field():
     session = BrowserSession()
     page = SearchPage()
