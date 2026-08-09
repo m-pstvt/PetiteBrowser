@@ -1828,6 +1828,10 @@ class V2SessionService:
                 for search_id, search in session.page.searches.items()
             ))
             lines.append("")
+        # Keep the compact menu/routes at the top, but give the model an
+        # explicit boundary before the visual page content begins.
+        if include_chrome and (top_routes or session.page.navigation.get("items") or session.page.searches):
+            lines.extend(("## Main content", ""))
 
         def contextual_route_links(node: dict[str, Any], primary: str | None) -> list[str]:
             found: list[str] = []

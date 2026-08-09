@@ -836,6 +836,8 @@ def test_v2_navigation_keeps_routes_contextual_and_links_session_stable():
 
     assert "Routes: TV [l1] · Film [l2]" in output
     assert "More navigation [n1]" in output
+    assert "## Main content" in output
+    assert output.index("## Main content") > output.index("More navigation [n1]")
     assert "On this page" not in output
     assert output.count("TV [l1]") == 1
     assert output.count("[l1]") == 4  # route introduction plus one positional marker per card
