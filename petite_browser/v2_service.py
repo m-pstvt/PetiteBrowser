@@ -1910,12 +1910,22 @@ class V2SessionService:
         def emit_repeat(node: dict[str, Any], repeat: dict[str, Any], depth: int) -> None:
             kind = repeat.get("kind")
             core = ",".join(repeat.get("core", [])) or "text"
-            descriptor = "Repeated links [strip" if kind == "link_strip" else "Repeated items [block"
             children = node.get("children", [])
             member_indexes = repeat.get("indexes", list(range(len(children))))
             members = repeat.get("_members") or [
                 children[index] for index in member_indexes if 0 <= index < len(children)
             ]
+
+            def has_carousel_state(current: dict[str, Any]) -> bool:
+                if current.get("state") == "carousel":
+                    return True
+                return any(has_carousel_state(child) for child in current.get("children", []))
+
+            carousel = any(has_carousel_state(member) for member in members)
+            if carousel:
+                descriptor = "Carousel links [strip" if kind == "link_strip" else "Carousel items [block"
+            else:
+                descriptor = "Repeated links [strip" if kind == "link_strip" else "Repeated items [block"
             if viewport_band:
                 members = [member for member in members if member.get("state", "visible") == "visible"]
                 if not members:
