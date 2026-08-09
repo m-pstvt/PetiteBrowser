@@ -631,7 +631,16 @@ class BrowserSession:
             const stateOf = element => {
                 const style = getComputedStyle(element);
                 const box = element.getBoundingClientRect();
-                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || element.hasAttribute('inert') || element.closest('[aria-hidden="true"]')) return 'hidden';
+                // Carousels keep inactive, non-cloned panels in the DOM with
+                // aria-hidden=true. They are still meaningful content cards:
+                // preserve them for the compact map, but never preserve slick
+                // clones or arbitrary hidden content elsewhere on the page.
+                const carouselSlide = element.closest('.slick-slide:not(.slick-cloned), .swiper-slide:not(.swiper-slide-duplicate), [role="tabpanel"]');
+                const carouselRoot = carouselSlide?.closest('[aria-roledescription="carousel"], [class*="carousel" i], [class*="slick" i], [class*="swiper" i], [class*="splide" i], [role="tablist"]');
+                const preserveCarousel = Boolean(carouselSlide && carouselRoot && !carouselSlide.matches('.slick-cloned, .swiper-slide-duplicate'));
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || element.hasAttribute('inert')) return 'hidden';
+                if (!preserveCarousel && element.closest('[aria-hidden="true"]')) return 'hidden';
+                if (preserveCarousel && (box.width || box.height || element.children.length)) return 'carousel';
                 // CSS layout wrappers can have no box of their own while
                 // their children render normally (for example display-like
                 // grid/contents shells). Keep traversing those containers.
