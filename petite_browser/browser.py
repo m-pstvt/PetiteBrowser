@@ -400,11 +400,29 @@ class BrowserSession:
                 if (/^(q|query|search|term|keyword)$/i.test(name)) score += .20;
                 if (/email|tel|phone|date|number|password/i.test(type)) return;
                 const buttons = form ? [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')] : [];
-                const submit = buttons.find(button => /search|find|go/i.test(clean(button.innerText || button.value || button.getAttribute('aria-label'))));
+                const buttonLabel = button => clean(button.innerText || button.value || button.getAttribute('aria-label') || button.getAttribute('title') || '');
+                const submit = buttons.find(button => /search|find|go/i.test(buttonLabel(button)));
                 if (submit) score += .20;
                 const formAction = form ? (form.getAttribute('action') || '') : '';
                 const formMethod = (form?.getAttribute('method') || 'get').toUpperCase();
-                const queryParam = name || 'q';
+                // SPA search dialogs often leave the form action empty, but
+                // the page still contains product/search links which reveal
+                // the canonical route and parameter (e.g. /search?query=).
+                let searchAction = '';
+                let searchParam = '';
+                for (const anchor of [...document.querySelectorAll('a[href]')]) {
+                    try {
+                        const target = new URL(anchor.href, location.href);
+                        const looksLikeSearchPath = /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(target.pathname);
+                        const key = [...target.searchParams.keys()].find(value => /^(?:q|query|search|term|keyword)$/i.test(value));
+                        if (looksLikeSearchPath || key) {
+                            searchAction = `${target.origin}${target.pathname}`;
+                            searchParam = key || '';
+                            break;
+                        }
+                    } catch (_) {}
+                }
+                const queryParam = name || searchParam || 'q';
                 const isVisible = visible(field);
                 let opener = null;
                 if (!isVisible) {
@@ -428,10 +446,12 @@ class BrowserSession:
                     form_selector: form ? `[data-petite-browser-search-form="${key}"]` : '',
                     submit_mode: submit ? 'button' : (form ? 'form' : 'enter'),
                     form_action: formAction,
+                    search_action: searchAction,
                     form_method: formMethod,
                     query_param: queryParam,
                     confidence: Math.min(1, Math.round(score * 100) / 100),
                     visible: isVisible,
+                    readonly: !!field.readOnly,
                 });
             });
             candidates.sort((left, right) => right.confidence - left.confidence || Number(right.visible) - Number(left.visible));
@@ -509,6 +529,50 @@ class BrowserSession:
                         await self.page.wait_for_timeout(100)
             if not await reveal(field):
                 raise RuntimeError("search field is unavailable")
+
+        # Some sites (notably Algolia/React storefronts) expose a visible
+        # readonly trigger in the header. Clicking it mounts a second,
+        # editable dialog field; rediscover that field before filling.
+        field_readonly = bool(control.get("readonly"))
+        if not field_readonly:
+            try:
+                field_readonly = not await field.is_editable()
+            except Exception:
+                pass
+        if field_readonly:
+            trigger_selector = control.get("submit_selector") or control.get("opener_selector") or ""
+            if trigger_selector:
+                trigger = self.page.locator(trigger_selector).first
+                if await reveal(trigger):
+                    try:
+                        if await trigger.is_enabled():
+                            await trigger.click(timeout=10_000)
+                            await self.page.wait_for_timeout(200)
+                    except Exception:
+                        pass
+            label = (control.get("label") or "").casefold()
+            refreshed = None
+            # Give React/Algolia a short window to mount the dialog input.
+            for _ in range(15):
+                try:
+                    candidates = await self.search_controls()
+                except Exception:
+                    candidates = []
+                matching = [candidate for candidate in candidates
+                            if (not label or label in (candidate.get("label") or "").casefold()
+                                or (candidate.get("label") or "").casefold() in label)]
+                refreshed = next((candidate for candidate in matching if not candidate.get("readonly")), None)
+                if refreshed:
+                    break
+                await self.page.wait_for_timeout(100)
+            if not refreshed:
+                raise RuntimeError("search field is unavailable")
+            control = {**control, **refreshed}
+            field = self.page.locator(control["field_selector"]).first
+            if not await reveal(field):
+                raise RuntimeError("search field is unavailable")
+            # Let Playwright's fill() provide the final editability check;
+            # dialog frameworks can transiently report false while mounting.
         before_url = self.page.url
         before_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
         await field.fill(query)
@@ -528,7 +592,7 @@ class BrowserSession:
         after_url = self.page.url
         url_changed = after_url != before_url
         changed = url_changed or after_text != before_text
-        has_search_url = bool(control.get("form_action"))
+        has_search_url = bool(control.get("form_action") or control.get("search_action"))
         try:
             has_search_url = has_search_url or bool(await self.page.evaluate(
                 """() => /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname) || [...new URLSearchParams(location.search).keys()].some(key => /^(?:q|query|search|term|keyword)$/i.test(key))"""
@@ -539,7 +603,7 @@ class BrowserSession:
                 and (control.get("form_method") or "GET").upper() == "GET"):
             # Some commerce forms handle Enter through client-side code without
             # navigating. A GET action remains a reliable fallback contract.
-            action = control.get("form_action") or before_url
+            action = control.get("form_action") or control.get("search_action") or before_url
             parameter = control.get("query_param") or "q"
             fallback_url = await self.page.evaluate(
                 """({action, parameter, query}) => { const target = new URL(action || location.href, location.href); target.searchParams.set(parameter, query); return target.href; }""",
