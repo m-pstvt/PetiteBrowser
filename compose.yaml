@@ -8,7 +8,10 @@ services:
     build: .
     command: ["python", "benchmark/test_page.py", "--host", "0.0.0.0", "--port", "8090"]
     environment:
+      # Internal URL for dashboard worker requests.
       PETITE_SERVER: http://api:8000
+      # URL used by JavaScript in the user's browser (not the Docker hostname).
+      PETITE_PUBLIC_SERVER: http://127.0.0.1:${PETITE_API_PORT:-8000}
     depends_on:
       - api
     ports:

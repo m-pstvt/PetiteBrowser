@@ -40,5 +40,12 @@ the host mappings:
 PETITE_API_PORT=18000 PETITE_DASHBOARD_PORT=18090 docker compose up --build
 ```
 
-Then use `http://127.0.0.1:18090`; the dashboard still reaches the internal API
-through `http://api:8000`.
+Then use `http://127.0.0.1:18090`; dashboard workers reach the internal API
+through `http://api:8000`, while the `/browse` page uses the host-reachable
+`http://127.0.0.1:18000` URL. If the dashboard is opened from another machine,
+set `PETITE_PUBLIC_SERVER` to the API host address, for example:
+
+```bash
+PETITE_API_PORT=18000 PETITE_DASHBOARD_PORT=18090 \
+PETITE_PUBLIC_SERVER=http://192.168.1.20:18000 docker compose up --build
+```

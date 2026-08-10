@@ -38,8 +38,11 @@ from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
 BROWSE_PAGE = (ROOT / "benchmark" / "browse_page.html").read_text(encoding="utf-8")
 DEFAULT_PETITE_SERVER = os.environ.get("PETITE_SERVER", "http://127.0.0.1:8000")
+# PETITE_SERVER is used by dashboard workers inside Docker. The interactive
+# browser page runs in the user's browser, so it needs a host-reachable URL.
+PUBLIC_PETITE_SERVER = os.environ.get("PETITE_PUBLIC_SERVER", "http://127.0.0.1:8000")
 PAGE = PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
-BROWSE_PAGE = BROWSE_PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
+BROWSE_PAGE = BROWSE_PAGE.replace("http://127.0.0.1:8000", PUBLIC_PETITE_SERVER)
 
 
 class RunRequest(BaseModel):
