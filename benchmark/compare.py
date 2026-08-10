@@ -233,9 +233,11 @@ def run_agent(
     calls: list[dict[str, Any]] = []
     started = time.monotonic()
     answer = ""
+    model_used = None
 
     for call_number in range(1, max_steps + 1):
         response = client.complete(messages, tools)
+        model_used = response.get("model") or model_used
         usage.add(response.get("usage"))
         usage_by_call.append({"call": call_number, **(response.get("usage") or {})})
         message = response["choices"][0]["message"]
@@ -271,6 +273,7 @@ def run_agent(
 
     return {
         "answer": answer,
+        "model_used": model_used,
         "usage": asdict(usage),
         "usage_by_call": usage_by_call,
         "tool_calls": calls,

@@ -5,36 +5,46 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Petite Browser comparison</title>
 <style>
-:root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
-body { max-width: 1180px; margin: 0 auto; padding: 24px; background: #f5f7fb; color: #172033; }
-@media (prefers-color-scheme: dark) { body { background: #11151d; color: #e9edf5; } }
-h1 { margin: 0 0 5px; font-size: 1.7rem; } h2 { margin: 0 0 12px; font-size: 1.1rem; }
-.muted { color: #68738a; } .note { font-size: .86rem; }
-.card { background: Canvas; border: 1px solid #cbd3e1; border-radius: 10px; padding: 18px; margin: 14px 0; box-shadow: 0 2px 8px #0000000b; }
-label { display: block; font-weight: 600; margin: 10px 0 5px; }
-input, textarea, button { box-sizing: border-box; font: inherit; border: 1px solid #aeb9cc; border-radius: 6px; padding: 9px 10px; }
+:root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; --accent:#2459d6; --muted:#68738a; --line:#cbd3e1; --panel:Canvas; }
+body { max-width: 1180px; margin: 0 auto; padding: 28px; background: #f5f7fb; color: #172033; }
+@media (prefers-color-scheme: dark) { body { background: #11151d; color: #e9edf5; --line:#364154; } }
+.hero { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; margin: 10px 0 22px; }
+.eyebrow { margin:0 0 4px; color:var(--accent); font-size:.78rem; font-weight:800; letter-spacing:.11em; text-transform:uppercase; }
+h1 { margin: 0 0 5px; font-size: 1.85rem; letter-spacing:-.02em; } h2 { margin: 0 0 12px; font-size: 1.1rem; }
+.muted, .note { color: var(--muted); } .note { font-size: .86rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 14px 0; box-shadow: 0 5px 18px #0000000b; }
+.settings summary { display:flex; justify-content:space-between; gap:12px; }
+label { display: block; font-weight: 650; margin: 10px 0 5px; }
+input, textarea, button { box-sizing: border-box; font: inherit; border: 1px solid #aeb9cc; border-radius: 8px; padding: 10px 11px; }
 input, textarea { width: 100%; background: Canvas; color: inherit; } textarea { min-height: 100px; resize: vertical; }
-button { cursor: pointer; background: #2459d6; border-color: #2459d6; color: white; font-weight: 650; } button.secondary { background: transparent; color: inherit; border-color: #aeb9cc; }
-button:disabled { cursor: wait; opacity: .6; }
+input:focus, textarea:focus { outline: 3px solid #2459d633; border-color:var(--accent); }
+button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: white; font-weight: 700; }
+button.secondary { background: transparent; color: inherit; border-color: #aeb9cc; } button:disabled { cursor: wait; opacity: .6; }
 .row { display: flex; gap: 12px; align-items: end; } .row > * { flex: 1; } .row .small { flex: 0 0 auto; }
-.checks { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 12px 0; } .checks label { margin: 0; font-weight: 500; }
+.task-grid { display:grid; grid-template-columns: minmax(0, 1.7fr) minmax(210px, .8fr); gap: 14px; } @media (max-width:720px) { .task-grid { grid-template-columns:1fr; } .hero { display:block; } }
+.checks { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 12px 0 16px; } .checks label { margin: 0; font-weight: 500; }
 .checks input { width: auto; margin-right: 5px; }
 details summary { cursor: pointer; font-weight: 700; } .progress { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px,1fr)); gap: 10px; }
-.arm { border: 1px solid #cbd3e1; border-radius: 7px; padding: 10px; } .arm strong { display: block; margin-bottom: 4px; }
-.status { font-size: .9rem; } .queued { color: #68738a; } .running { color: #bb6b00; } .done { color: #08753c; } .error { color: #be2435; }
-.results { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px,1fr)); gap: 14px; }
-.result h3 { margin: 0 0 8px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font: .92rem/1.45 ui-monospace, monospace; }
-table { width: 100%; border-collapse: collapse; font-size: .9rem; } td { padding: 4px 0; border-bottom: 1px solid #dbe1eb; } td:first-child { color: #68738a; padding-right: 12px; }
-#error { color: #be2435; white-space: pre-wrap; } #summary { font-weight: 650; }
+.arm { border: 1px solid var(--line); border-radius: 10px; padding: 11px; background:#ffffff08; } .arm strong { display: block; margin-bottom: 4px; }
+.status { font-size: .9rem; } .queued { color: var(--muted); } .running { color: #bb6b00; } .done { color: #08753c; } .error { color: #be2435; }
+.results { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px,1fr)); gap: 14px; }
+.result { margin:0; display:flex; flex-direction:column; gap:10px; } .result h3 { margin: 0; } .result-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.run-meta { margin:2px 0 0; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
+.pill, .mode { display:inline-flex; align-items:center; border-radius:999px; padding:4px 9px; font-size:.76rem; font-weight:750; background:#2459d61a; color:var(--accent); white-space:nowrap; }
+.answer-label { color:var(--muted); font-size:.78rem; font-weight:750; text-transform:uppercase; letter-spacing:.08em; }
+.answer { margin:0; padding:13px; border:1px solid var(--line); border-radius:10px; background:#2459d608; white-space:pre-wrap; overflow-wrap:anywhere; font: .95rem/1.5 system-ui,sans-serif; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font: .9rem/1.45 ui-monospace, monospace; }
+table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { padding: 5px 0; border-bottom: 1px solid var(--line); } td:first-child { color: var(--muted); padding-right: 12px; }
+.similarity { border-left:4px solid var(--accent); } .similarity-grid { display:grid; gap:7px; } .similarity-row { display:flex; justify-content:space-between; gap:12px; padding:8px 10px; background:#2459d60d; border-radius:8px; }
+#error { color: #be2435; white-space: pre-wrap; } #summary { margin:0; color:var(--muted); font-size:.9rem; }
 </style>
 </head>
 <body>
-<h1>Petite Browser comparison</h1>
-<p class="muted">Compare the same task using Petite Browser, Jina Reader, OpenRouter web search, and hosted browser agents.</p>
+<header class="hero"><div><p class="eyebrow">Web task benchmark</p><h1>Petite Browser comparison</h1><p class="muted">Give the model a starting URL and optional tools. It decides what to retrieve and when to stop.</p></div><span class="mode">Tool-driven run</span></header>
 
 <form id="run-form">
-<details class="card" open>
-  <summary>Provider settings</summary>
+<details class="card settings">
+  <summary><span>Provider settings</span><span class="muted">keys hidden by default</span></summary>
   <p class="note">Keys are sent to this local dashboard only for the selected run and are never saved. Use HTTPS/authentication before exposing this server beyond localhost.</p>
   <label for="openrouter-key">OpenRouter API key</label>
   <div class="row"><input id="openrouter-key" type="password" autocomplete="off" required placeholder="sk-or-v1-…"><button class="secondary small" type="button" data-toggle="openrouter-key">Show</button></div>
@@ -50,10 +60,10 @@ table { width: 100%; border-collapse: collapse; font-size: .9rem; } td { padding
 </details>
 
 <section class="card">
-  <h2>Test</h2>
-  <label for="url">URL</label><input id="url" type="url" value="https://example.com" required>
-  <label for="prompt">Task / prompt</label><textarea id="prompt" required placeholder="Find the first headline and its publication time."></textarea>
-  <div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div><div><label for="max-steps">Petite max steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div></div>
+  <h2>Task</h2>
+  <div class="task-grid"><div><label for="url">Starting URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div></div>
+  <label for="prompt">What should the agent do?</label><textarea id="prompt" required placeholder="Find the first headline and its publication time."></textarea>
+  <div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div>
   <label>Comparisons</label>
   <div class="checks">
     <label><input id="run-petite" type="checkbox" checked> Petite Browser</label>
@@ -67,7 +77,7 @@ table { width: 100%; border-collapse: collapse; font-size: .9rem; } td { padding
 </form>
 
 <section class="card" id="progress-card" hidden><h2>Progress</h2><div id="progress" class="progress"></div></section>
-<section class="card" id="results-card" hidden><h2>Results</h2><p id="summary"></p><div id="results" class="results"></div></section>
+<section class="card" id="results-card" hidden><h2>Results</h2><p id="summary"></p><div id="similarity" class="card similarity" hidden></div><div id="results" class="results"></div></section>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -94,38 +104,63 @@ $('load-models').addEventListener('click', async () => {
 });
 function renderProgress(job) {
   $('progress-card').hidden = false;
+  const requested = job.model || 'model unavailable';
   $('progress').replaceChildren(...Object.entries(job.arms || {}).map(([name, arm]) => {
     const box = document.createElement('div'); box.className = 'arm';
     const title = document.createElement('strong'); title.textContent = armNames[name] || name; box.append(title);
-    const status = document.createElement('span'); status.className = `status ${arm.status}`; status.textContent = `${arm.status}: ${arm.message || ''}`; box.append(status); return box;
+    const model = document.createElement('span'); model.className = 'run-meta'; model.textContent = 'Model: ' + ((arm.result || {}).model_used || requested); box.append(model);
+    const status = document.createElement('span'); status.className = 'status ' + arm.status; status.textContent = arm.status + ': ' + (arm.message || ''); box.append(status); return box;
   }));
 }
-function metricTable(result) {
+function metricTable(result, requestedModel) {
   const table = document.createElement('table');
   const usage = result.usage || {};
-  const values = [['Model tokens', usage.total_tokens ?? '—'], ['Prompt tokens', usage.prompt_tokens ?? '—'], ['Completion tokens', usage.completion_tokens ?? '—'], ['Model API calls', usage.api_calls ?? '—'], ['Reported model cost', result.cost == null ? 'unreported' : `$${result.cost}`], ['Elapsed', result.elapsed_seconds == null ? '—' : `${result.elapsed_seconds}s`]];
-  if (result.tool_call_count != null) values.push(['Petite tool calls', result.tool_call_count]);
-  if (result.source_characters != null) values.push(['Jina source chars', result.source_characters]);
+  const values = [['Model used', result.model_used || requestedModel || '—'], ['Model tokens', usage.total_tokens ?? '—'], ['Prompt tokens', usage.prompt_tokens ?? '—'], ['Completion tokens', usage.completion_tokens ?? '—'], ['Model API calls', usage.api_calls ?? '—'], ['Reported model cost', result.cost == null ? 'unreported' : '$' + result.cost], ['Elapsed', result.elapsed_seconds == null ? '—' : result.elapsed_seconds + 's']];
+  if (result.tool_call_count != null) values.push(['Tool calls', result.tool_call_count]);
+  if (result.jina_pages != null) values.push(['Jina pages read', result.jina_pages]);
+  if (result.source_characters != null) values.push(['Retrieved characters', result.source_characters]);
   if (result.jina_usage_tokens != null) values.push(['Jina usage tokens', result.jina_usage_tokens]);
   if (result.server_tool_requests != null) values.push(['Search requests', result.server_tool_requests]);
   if (result.provider_status != null) values.push(['Provider status', result.provider_status]);
   if (result.hyperbrowser_steps != null) values.push(['Browser-Use steps', result.hyperbrowser_steps]);
   if (result.hyperbrowser_live_url) values.push(['Live session', result.hyperbrowser_live_url]);
   if (result.hyperbrowser_credits != null) values.push(['Hyperbrowser credits', result.hyperbrowser_credits]);
-  if (result.hyperbrowser_cost_usd != null) values.push(['Hyperbrowser cost', `$${result.hyperbrowser_cost_usd}`]);
+  if (result.hyperbrowser_cost_usd != null) values.push(['Hyperbrowser cost', '$' + result.hyperbrowser_cost_usd]);
   for (const [key, value] of values) { const row = table.insertRow(); row.insertCell().textContent = key; row.insertCell().textContent = value; }
   return table;
+}
+function renderSimilarity(job) {
+  const box = $('similarity'); const pairs = (job.summary || {}).answer_similarity || [];
+  if (!pairs.length) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false; box.replaceChildren();
+  const title = document.createElement('h3'); title.textContent = 'Answer similarity'; box.append(title);
+  const note = document.createElement('p'); note.className = 'muted'; note.textContent = 'Normalized Levenshtein similarity across completed answers; wording differences reduce the score.'; box.append(note);
+  const grid = document.createElement('div'); grid.className = 'similarity-grid';
+  for (const pair of pairs) {
+    const row = document.createElement('div'); row.className = 'similarity-row';
+    const names = document.createElement('span'); names.textContent = (armNames[pair.left] || pair.left) + ' ↔ ' + (armNames[pair.right] || pair.right); row.append(names);
+    const score = document.createElement('strong'); score.textContent = pair.score + '%'; row.append(score); grid.append(row);
+  }
+  box.append(grid);
 }
 function renderResults(job) {
   if (job.status !== 'complete') return;
   $('results-card').hidden = false;
-  const summary = job.summary || {}; $('summary').textContent = `Selected arms: ${summary.selected_arms ?? 0} · Model tokens: ${summary.total_model_tokens ?? 0} · Model cost: ${summary.reported_model_cost == null ? 'unreported' : '$' + summary.reported_model_cost} · Provider cost: ${summary.reported_provider_cost == null ? 'unreported' : '$' + summary.reported_provider_cost}`;
+  const summary = job.summary || {};
+  $('summary').textContent = 'Requested model: ' + (job.model || '—') + ' · Selected tools: ' + (summary.selected_arms ?? 0) + ' · Model tokens: ' + (summary.total_model_tokens ?? 0) + ' · Model cost: ' + (summary.reported_model_cost == null ? 'unreported' : '$' + summary.reported_model_cost) + ' · Provider cost: ' + (summary.reported_provider_cost == null ? 'unreported' : '$' + summary.reported_provider_cost);
+  renderSimilarity(job);
   $('results').replaceChildren(...Object.entries(job.arms || {}).map(([name, arm]) => {
     const card = document.createElement('article'); card.className = 'card result';
-    const heading = document.createElement('h3'); heading.textContent = armNames[name] || name; card.append(heading);
+    const head = document.createElement('div'); head.className = 'result-head';
+    const headingWrap = document.createElement('div'); const heading = document.createElement('h3'); heading.textContent = armNames[name] || name; headingWrap.append(heading);
+    const meta = document.createElement('p'); meta.className = 'run-meta'; meta.textContent = 'Model: ' + ((arm.result || {}).model_used || job.model || '—'); headingWrap.append(meta); head.append(headingWrap);
+    const pill = document.createElement('span'); pill.className = 'pill'; pill.textContent = arm.status === 'done' ? 'complete' : arm.status; head.append(pill); card.append(head);
     if (arm.status === 'error') { const error = document.createElement('p'); error.className = 'error'; error.textContent = arm.message; card.append(error); return card; }
-    card.append(metricTable(arm.result || {})); const answer = document.createElement('pre'); answer.textContent = (arm.result || {}).answer || '(no answer)'; card.append(answer);
-    const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Run details'; details.append(summary); const raw = document.createElement('pre'); raw.textContent = JSON.stringify(arm.result || {}, null, 2); details.append(raw); card.append(details); return card;
+    const result = arm.result || {};
+    card.append(metricTable(result, job.model));
+    const label = document.createElement('div'); label.className = 'answer-label'; label.textContent = 'Answer'; card.append(label);
+    const answer = document.createElement('pre'); answer.className = 'answer'; answer.textContent = result.answer || '(no answer)'; card.append(answer);
+    const details = document.createElement('details'); const detailsSummary = document.createElement('summary'); detailsSummary.textContent = 'Run details'; details.append(detailsSummary); const raw = document.createElement('pre'); raw.textContent = JSON.stringify(result, null, 2); details.append(raw); card.append(details); return card;
   }));
 }
 async function poll(jobId) {

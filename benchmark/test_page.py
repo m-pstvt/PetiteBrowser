@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a local Petite Browser/Jina/OpenRouter/Hyperbrowser comparison dashboard."""
+"""Serve a local tool-driven Petite Browser/Jina/OpenRouter/Hyperbrowser task dashboard."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import combinations
 from typing import Any, Callable
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -104,44 +105,70 @@ def _jina_source(url: str, api_key: str) -> tuple[str, dict[str, str]]:
     raise last_error
 
 
+JINA_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "jina_reader",
+        "description": "Fetch a web page as concise Markdown. Use the supplied URL or follow a URL found in a previous page.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Absolute http(s) URL to read."},
+            },
+            "required": ["url"],
+        },
+    },
+}
+
+
 def _jina_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
     started = time.monotonic()
-    status("fetching r.jina.ai")
-    content, response_headers = _jina_source(request.url, request.jina_api_key)
-    status("asking model")
+    reads: list[dict[str, Any]] = []
+
+    def read_page(arguments: dict[str, Any]) -> str:
+        source_url = str(arguments.get("url") or request.url).strip()
+        parsed = urlparse(source_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("jina_reader requires an absolute http(s) URL")
+        status(f"Jina reading {parsed.netloc}{parsed.path[:45]}")
+        content, response_headers = _jina_source(source_url, request.jina_api_key)
+        reads.append({
+            "url": source_url,
+            "characters": len(content),
+            "usage_tokens": response_headers.get("x-usage-tokens"),
+        })
+        status(f"Jina read complete ({len(content):,} chars)")
+        return f"URL: {source_url}\n\n{content}"
+
     client = OpenRouterClient(
         api_key=request.openrouter_api_key,
         model=request.model,
         timeout=300,
     )
-    response = client.complete(
-        [
+    agent = run_agent(
+        client,
+        messages=[
             {
                 "role": "system",
-                "content": "Answer the task from the supplied Jina Reader page only. Be concise and cite the relevant page text when useful.",
+                "content": "You have an optional jina_reader tool. Decide when you need to fetch the supplied URL or a linked page; do not assume the page contents before reading them. Complete the task concisely from retrieved evidence.",
             },
             {
                 "role": "user",
-                "content": f"URL: {request.url}\nTask: {request.prompt}\n\nJina Reader page:\n{content}",
+                "content": f"Starting URL: {request.url}\nTask: {request.prompt}",
             },
         ],
-        [],
-        tool_choice="none",
+        tools=[JINA_TOOL],
+        executors={"jina_reader": read_page},
+        max_steps=request.max_steps,
     )
-    raw_usage = response.get("usage") or {}
-    usage = Usage()
-    usage.add(raw_usage)
-    return {
-        "answer": response["choices"][0]["message"].get("content") or "",
-        "usage": asdict(usage),
-        "usage_by_call": [{"call": 1, **raw_usage}],
-        "cost": raw_usage.get("cost"),
-        "elapsed_seconds": round(time.monotonic() - started, 3),
-        "source_characters": len(content),
-        "source_truncated": len(content) >= 120_000,
-        "jina_usage_tokens": response_headers.get("x-usage-tokens"),
-    }
-
+    agent["jina_pages"] = len(reads)
+    agent["jina_reads"] = reads
+    agent["source_characters"] = sum(item["characters"] for item in reads)
+    usage_tokens = [item["usage_tokens"] for item in reads if item.get("usage_tokens") is not None]
+    agent["jina_usage_tokens"] = ", ".join(usage_tokens) if usage_tokens else None
+    agent["cost"] = total_cost(agent["usage_by_call"])
+    agent["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    return agent
 
 def _petite_action_message(arguments: dict[str, Any]) -> str:
     action = str(arguments.get("action") or "tool")
@@ -198,11 +225,11 @@ def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str,
                 {
                     "role": "system",
                     "content": guide
-                    + "\n\nUse petite_browser for live retrieval. Answer only after the task is supported by page evidence.",
+                    + "\n\nYou start at the supplied URL. Decide when to use petite_browser; call its page action when you need to inspect the current page, then use handles for follow-up actions. Answer only after the task is supported by page evidence.",
                 },
                 {
                     "role": "user",
-                    "content": f"URL: {request.url}\nTask: {request.prompt}\n\nInitial page map:\n{petite.initial_page}",
+                    "content": f"Starting URL: {request.url}\nTask: {request.prompt}",
                 },
             ],
             tools=[PETITE_TOOL],
@@ -239,12 +266,12 @@ def _web_search_arm(request: RunRequest, status: Callable[[str], None]) -> dict[
         [
             {
                 "role": "system",
-                "content": "You must call the OpenRouter web_search tool before answering. Answer concisely from freshly retrieved evidence.",
+                "content": "You have an optional OpenRouter web_search tool restricted to the supplied site. Decide when it is needed; answer concisely from freshly retrieved evidence.",
             },
             {"role": "user", "content": f"URL: {request.url}\nTask: {request.prompt}"},
         ],
         [{"type": "openrouter:web_search", "parameters": parameters}],
-        tool_choice="required",
+        tool_choice="auto",
     )
     raw_usage = response.get("usage") or {}
     usage = Usage()
@@ -253,6 +280,7 @@ def _web_search_arm(request: RunRequest, status: Callable[[str], None]) -> dict[
     requests_used = server_tool_use.get("web_search_requests")
     return {
         "answer": response["choices"][0]["message"].get("content") or "",
+        "model_used": response.get("model") or request.model,
         "usage": asdict(usage),
         "usage_by_call": [{"call": 1, **raw_usage}],
         "cost": raw_usage.get("cost"),
@@ -381,6 +409,7 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
             "cost": None,
             "usage_unreported": True,
             "provider": "hyperbrowser_browser_use",
+            "model_used": request.hyperbrowser_model,
             "provider_status": current_status,
             "provider_cost": cost_usd,
             "hyperbrowser_job_id": job_id,
@@ -406,20 +435,55 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
                 pass
 
 
+def _levenshtein_similarity(left: str, right: str) -> tuple[float, int]:
+    """Return normalized character-level similarity and edit distance."""
+    left = " ".join(str(left or "").casefold().split())
+    right = " ".join(str(right or "").casefold().split())
+    if left == right:
+        return 1.0, 0
+    if not left or not right:
+        return 0.0, max(len(left), len(right))
+    if len(left) < len(right):
+        left, right = right, left
+    previous = list(range(len(right) + 1))
+    for index, left_char in enumerate(left, start=1):
+        current = [index]
+        for right_index, right_char in enumerate(right, start=1):
+            current.append(min(
+                current[-1] + 1,
+                previous[right_index] + 1,
+                previous[right_index - 1] + (left_char != right_char),
+            ))
+        previous = current
+    distance = previous[-1]
+    return max(0.0, 1.0 - distance / max(len(left), len(right))), distance
+
+
 def _summary(job: dict[str, Any]) -> dict[str, Any]:
-    results = [arm.get("result") or {} for arm in job["arms"].values()]
+    named_results = [(name, arm.get("result") or {}) for name, arm in job["arms"].items()]
+    results = [result for _, result in named_results]
     tokens = sum(int((result.get("usage") or {}).get("total_tokens", 0)) for result in results)
     api_calls = sum(int((result.get("usage") or {}).get("api_calls", 0)) for result in results)
     costs = [result.get("cost") for result in results if result.get("cost") is not None]
     provider_costs = [result.get("provider_cost") for result in results if result.get("provider_cost") is not None]
+    similarities = []
+    successful = [(name, result) for name, result in named_results if str(result.get("answer") or "").strip()]
+    for (left_name, left), (right_name, right) in combinations(successful, 2):
+        score, distance = _levenshtein_similarity(left.get("answer", ""), right.get("answer", ""))
+        similarities.append({
+            "left": left_name,
+            "right": right_name,
+            "score": round(score * 100, 2),
+            "distance": distance,
+        })
     return {
         "selected_arms": len(results),
         "total_model_tokens": tokens,
         "total_model_api_calls": api_calls,
         "reported_model_cost": round(sum(float(cost) for cost in costs), 10) if costs else None,
         "reported_provider_cost": round(sum(float(cost) for cost in provider_costs), 10) if provider_costs else None,
+        "answer_similarity": similarities,
     }
-
 
 def _run_job(job_id: str, request: RunRequest) -> None:
     functions: dict[str, Callable[[RunRequest, Callable[[str], None]], dict[str, Any]]] = {}
