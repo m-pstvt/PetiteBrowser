@@ -120,3 +120,10 @@ choose a model, URL, task, and comparison arms. The dashboard runs selected
 arms as background jobs and reports progress, model tokens, provider-reported
 cost, elapsed time, and arm-specific metadata. Keys are held in memory only;
 the dashboard binds to localhost by default.
+
+For an interactive equivalent of `tools/browse.py`, open
+<http://127.0.0.1:8090/browse>. Enter a URL, then use commands such as `l31`,
+`t1`, `b2`, `x1(all)`, `scroll`, `s dimensions`, `fm`, or `fh`. The page uses
+the configured Petite API server directly. Its CORS origins default to `*` for
+local debugging; set `PETITE_CORS_ORIGINS` to a comma-separated allowlist when
+exposing the API beyond localhost.

@@ -36,8 +36,10 @@ from benchmark.compare import (  # noqa: E402
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
+BROWSE_PAGE = (ROOT / "benchmark" / "browse_page.html").read_text(encoding="utf-8")
 DEFAULT_PETITE_SERVER = os.environ.get("PETITE_SERVER", "http://127.0.0.1:8000")
 PAGE = PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
+BROWSE_PAGE = BROWSE_PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
 
 
 class RunRequest(BaseModel):
@@ -520,6 +522,11 @@ def _run_job(job_id: str, request: RunRequest) -> None:
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     return HTMLResponse(PAGE)
+
+
+@app.get("/browse", response_class=HTMLResponse)
+async def browse() -> HTMLResponse:
+    return HTMLResponse(BROWSE_PAGE)
 
 
 @app.post("/api/models")

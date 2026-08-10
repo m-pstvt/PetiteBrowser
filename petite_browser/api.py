@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
@@ -59,6 +61,17 @@ def create_app() -> FastAPI:
         await v2_service.close_all()
 
     app = FastAPI(title="Petite Browser", version="0.2.0", lifespan=lifespan)
+    # The optional local dashboard runs on a different port (normally 8090).
+    # Keep the browser API usable from that debugger page; deployments can
+    # restrict origins with PETITE_CORS_ORIGINS.
+    cors_origins = [origin.strip() for origin in os.environ.get("PETITE_CORS_ORIGINS", "*").split(",") if origin.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Session-Id", "X-Page-Id", "X-Page-Revision", "X-Session-Expires-At"],
+    )
 
     def v2_headers(session) -> dict[str, str]:
         return {
