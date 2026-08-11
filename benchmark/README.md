@@ -1,6 +1,6 @@
 # Token benchmark
 
-The benchmark compares Petite Browser V2’s compact Markdown/tool workflow with
+The benchmark compares Petite Browser’s compact Markdown/tool workflow with
 full native diagnostic Markdown. Both arms use the same rendered browser page and native Petite diagnostics.
 
 ## Run
