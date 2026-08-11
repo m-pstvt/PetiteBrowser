@@ -1,51 +1,190 @@
-# PetiteBrowser
+# Petite Browser
 
-Start the API server:
+Petite Browser is a free and open-source, Markdown-first browser layer for LLM
+agents. It is designed for reading web pages and navigating them with a small,
+focused context rather than exposing an entire rendered page at once.
 
-```bash
-.venv/bin/uvicorn petite_browser.main:app --host 127.0.0.1 --port 8000
-```
+## Why use it?
 
-Then run the V2 Markdown interactive client against that server:
+Petite Browser helps agents:
 
-```bash
-.venv/bin/python tools/browse.py 'https://example.com'
-```
+- spend fewer tokens on boilerplate and repeated page chrome;
+- preserve the hierarchy and proximity that people use when reading a page;
+- focus smaller models on the useful content;
+- explore additional details only when they are needed; and
+- navigate articles, news pages, product pages, documentation, tables, and
+  search results through short, stable handles.
 
-Enter a displayed `lN` link to follow it, `bN` to expand a disclosure, `xN` to
-fetch deferred content, `tN` for a text range, `mN` for media details, or `fN`
-to inspect a form. Enter `q` to quit.
+The goal is not to hide information permanently. The first response exposes a
+compact reading view, while links, disclosures, text ranges, media, repeated
+items, and lower viewports can be requested on demand.
 
-## Docker
+## What it is—and is not
 
-Build and run the V2 API with Chromium included:
+Petite Browser is primarily a reading and navigation layer. It is not intended
+to be a general-purpose writing, purchasing, or page-modification agent.
+
+It does not:
+
+- provide general web search or SERP crawling;
+- solve CAPTCHAs;
+- bypass bot detection, rate limits, paywalls, or other access controls; or
+- guarantee that every visual detail or interaction on every website will be
+  represented perfectly.
+
+Search engines may restrict automated traffic. Use a search provider or search
+API for discovery, then use Petite Browser to navigate and read the resulting
+pages.
+
+## Agent interaction
+
+The Markdown response uses short handles for follow-up actions:
+
+| Handle | Action |
+| --- | --- |
+| `lN` | Follow a link |
+| `nN` | Open navigation details |
+| `bN` | Expand a disclosure or accordion |
+| `xN(...)` | Retrieve deferred repeated items |
+| `tN` | Retrieve complete text |
+| `mN` | Inspect media details |
+| `s words` | Search the current page |
+| `qN query` | Use the site’s own search control |
+| `scroll` | Load the next viewport |
+| `fm` / `fh` | Retrieve diagnostic full Markdown or HTML |
+
+The compact agent instructions are in [`llm.md`](llm.md).
+
+## Quick start with Docker
+
+Build and start the API:
 
 ```bash
 docker build -t petite-browser .
 docker run --rm -p 8000:8000 petite-browser
 ```
 
-The API is then available at `http://127.0.0.1:8000`. To run the API and
-comparison dashboard together:
+The API is then available at `http://127.0.0.1:8000`.
+
+To run the API and comparison dashboard together:
 
 ```bash
 docker compose up --build
 ```
 
-Open the dashboard at `http://127.0.0.1:8090`; it is configured to use the
-containerized API at port 8000. If those host ports are occupied, override only
-the host mappings:
+Open:
+
+- API: `http://127.0.0.1:8000`
+- comparison dashboard: `http://127.0.0.1:8090`
+- interactive debugger: `http://127.0.0.1:8090/browse`
+
+If those host ports are already in use, override the mappings:
 
 ```bash
 PETITE_API_PORT=18000 PETITE_DASHBOARD_PORT=18090 docker compose up --build
 ```
 
-Then use `http://127.0.0.1:18090`; dashboard workers reach the internal API
-through `http://api:8000`, while the `/browse` page uses the host-reachable
-`http://127.0.0.1:18000` URL. If the dashboard is opened from another machine,
-set `PETITE_PUBLIC_SERVER` to the API host address, for example:
+Then use `http://127.0.0.1:18090` for the dashboard and
+`http://127.0.0.1:18000` for the API. If the dashboard is opened from another
+machine, set the public API address to an address reachable by that machine:
 
 ```bash
 PETITE_API_PORT=18000 PETITE_DASHBOARD_PORT=18090 \
-PETITE_PUBLIC_SERVER=http://192.168.1.20:18000 docker compose up --build
+PETITE_PUBLIC_SERVER=http://192.168.1.20:18000 \
+docker compose up --build
 ```
+
+## Local development
+
+The project requires Python 3.10 or newer and Playwright Chromium.
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python -m playwright install chromium
+.venv/bin/uvicorn petite_browser.main:app --host 127.0.0.1 --port 8000
+```
+
+Run the test suite with:
+
+```bash
+.venv/bin/pytest -q
+```
+
+## Included tools and comparisons
+
+The repository includes:
+
+- `tools/browse.py`, a terminal debugger for opening pages and using handles;
+- the `/browse` web debugger for inspecting sessions interactively;
+- a comparison dashboard for running Petite Browser, Jina Reader, OpenRouter
+  web search, and optional Hyperbrowser comparisons; and
+- benchmark scripts for recording token, cost, answer, and latency metrics.
+
+Comparison providers require your own keys. Keys entered into the local
+dashboard are used by that process and are not supplied by this project.
+
+The comparison tools are for experiments, not a guarantee that one provider
+will outperform another on every task.
+
+## Privacy and storage
+
+Petite Browser is designed to run locally or in infrastructure you control.
+The project does not include telemetry, analytics, or a hosted browsing
+service.
+
+- Live browser sessions are held in memory and expire.
+- Page contents are fetched by the machine or container running Petite Browser.
+- The local comparison dashboard keeps submitted provider keys in memory for
+  the running process.
+- Benchmark commands may intentionally write local JSONL files containing
+  prompts, answers, tool calls, usage, costs, and timing data.
+
+Review the benchmark output files before sharing them.
+
+## Limitations and responsible use
+
+Websites vary in their HTML, CSS, JavaScript, accessibility metadata, loading
+behavior, and access controls. Extraction quality and latency will therefore
+vary. Petite Browser does not defeat CAPTCHAs or other bot deterrents, and it
+should not be used to evade a website’s terms, access restrictions, privacy
+controls, copyright requirements, or rate limits.
+
+You are responsible for the URLs you access, the requests you send, and the
+data you process.
+
+## Project status
+
+This 0.1 release is experimental and focused on low-token reading and basic
+navigation. An MCP server is planned but is not included in this release. More
+extensive interaction and form support may be added in future versions.
+
+## License
+
+Petite Browser is licensed under the [GNU Affero General Public License,
+version 3](https://www.gnu.org/licenses/agpl-3.0.html). The complete license
+text is in [`LICENSE`](LICENSE).
+
+AGPLv3 permits commercial use, modification, and redistribution when its terms
+are followed. In particular, modified versions offered to users over a
+network must provide the corresponding source under the AGPLv3 terms.
+
+If you need terms that are not compatible with AGPLv3—for example, proprietary
+embedding, closed-source redistribution, or a commercial support arrangement—
+contact **[COMMERCIAL LICENSING EMAIL OR URL]** about a separate commercial
+license. A commercial license is optional; it is not required for compliant
+AGPLv3 use.
+
+## No warranty
+
+This project is provided for evaluation and use at your own risk. It is
+provided without warranties of any kind, express or implied. To the maximum
+extent permitted by law, the authors and contributors accept no liability for
+loss, damage, service interruption, inaccurate extraction, or consequences
+arising from its use.
+
+## Contributing
+
+Bug reports, extraction examples, documentation improvements, and focused pull
+requests are welcome. Please avoid including private page content, API keys,
+or benchmark logs containing sensitive information in issues or patches.
