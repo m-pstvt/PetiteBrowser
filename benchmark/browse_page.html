@@ -181,6 +181,7 @@ $('command').addEventListener('keydown', event => { if (event.key === 'Enter') {
 $('server').addEventListener('input', () => { clearTimeout(serverCheckTimer); serverCheckTimer = setTimeout(checkServer, 350); });
 $('server').addEventListener('change', checkServer);
 checkServer();
+setInterval(checkServer, 5000);
 for (const button of document.querySelectorAll('[data-command]')) button.addEventListener('click', () => { $('command').value = button.dataset.command; $('command').focus(); });
 async function closeSession() {
   if (!sessionId || !server) return;
