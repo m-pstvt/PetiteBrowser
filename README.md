@@ -171,8 +171,7 @@ network must provide the corresponding source under the AGPLv3 terms.
 
 If you need terms that are not compatible with AGPLv3—for example, proprietary
 embedding, closed-source redistribution, or a commercial support arrangement—
-contact **[COMMERCIAL LICENSING EMAIL OR URL]** about a separate commercial
-license. A commercial license is optional; it is not required for compliant
+Commercial licensing details will be published separately. A commercial license is optional; it is not required for compliant
 AGPLv3 use.
 
 ## No warranty
