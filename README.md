@@ -11,6 +11,8 @@ Petite Browser helps agents:
 - spend fewer tokens on boilerplate and repeated page chrome;
 - preserve the hierarchy and proximity that people use when reading a page;
 - focus smaller models on the useful content;
+- reduce exposure to prompt-injection text hidden in boilerplate or irrelevant
+  page content by summarizing and serving details on demand;
 - explore additional details only when they are needed; and
 - navigate articles, news pages, product pages, documentation, tables, and
   search results through short, stable handles.
@@ -158,6 +160,12 @@ behavior, and access controls. Extraction quality and latency will therefore
 vary. Petite Browser does not defeat CAPTCHAs or other bot deterrents, and it
 should not be used to evade a website’s terms, access restrictions, privacy
 controls, copyright requirements, or rate limits.
+
+The compact view can reduce a model’s exposure to irrelevant or hidden page
+instructions, but it is not a prompt-injection prevention boundary. Summaries,
+link labels, expanded text, and interaction results can still contain
+untrusted instructions. Treat web content as data, apply your own model and
+tool-use policies, and require confirmation before consequential actions.
 
 You are responsible for the URLs you access, the requests you send, and the
 data you process.
