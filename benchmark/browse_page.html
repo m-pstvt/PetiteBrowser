@@ -14,8 +14,15 @@ h1 { margin:0 0 4px; font-size:1.8rem; } h2 { margin:0 0 10px; font-size:1.05rem
 .muted { color:var(--muted); } .card { background:Canvas; border:1px solid var(--line); border-radius:13px; padding:16px; margin:13px 0; box-shadow:0 4px 16px #0000000a; }
 .row { display:flex; gap:10px; align-items:end; } .row > * { flex:1; } .row > button { flex:0 0 auto; }
 label { display:block; font-weight:650; margin:6px 0 4px; }
-input, button { box-sizing:border-box; font:inherit; border:1px solid #aeb9cc; border-radius:8px; padding:9px 10px; }
-input { width:100%; background:Canvas; color:inherit; } input:focus { outline:3px solid #2459d633; border-color:var(--accent); }
+input, textarea, button { box-sizing:border-box; font:inherit; border:1px solid #aeb9cc; border-radius:8px; padding:9px 10px; }
+input, textarea { width:100%; background:Canvas; color:inherit; } input:focus, textarea:focus { outline:3px solid #2459d633; border-color:var(--accent); }
+.server-input { display:flex; gap:8px; align-items:center; }
+.server-input input { min-width:0; }
+.server-indicator { flex:0 0 auto; min-width:106px; color:#bb6b00; font-size:.82rem; white-space:nowrap; }
+.server-indicator[data-state="ok"] { color:#08753c; } .server-indicator[data-state="error"] { color:#bb6b00; }
+.server-indicator .dot { font-size:1.1rem; vertical-align:-1px; }
+#context { width:100%; min-height:180px; max-height:360px; resize:vertical; margin-top:5px; white-space:pre-wrap; overflow:auto; font:12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.context-label { display:flex; justify-content:space-between; gap:10px; margin-top:16px; font-size:.88rem; font-weight:700; }
 button { cursor:pointer; background:var(--accent); border-color:var(--accent); color:white; font-weight:700; } button.secondary { background:transparent; color:inherit; }
 button:disabled { opacity:.6; cursor:wait; }
 #status { min-height:1.4em; color:var(--muted); } #status.error { color:#be2435; }
@@ -35,24 +42,48 @@ a { color:var(--accent); }
 
 <section class="card">
   <form id="open-form">
-    <div class="row"><div><label for="url">URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="server">Petite API server</label><input id="server" value="http://127.0.0.1:8000" required></div><button id="open" type="submit">Open page</button></div>
+    <div class="row"><div><label for="url">URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="server">Petite API server</label><div class="server-input"><input id="server" value="http://127.0.0.1:8000" required><span id="server-indicator" class="server-indicator" data-state="error" title="API connection status"><span class="dot">●</span> <span id="server-indicator-text">Checking</span></span></div></div><button id="open" type="submit">Open page</button></div>
   </form>
   <div class="meta" id="meta"></div>
 </section>
 
 <section class="card" id="console-card" hidden>
-  <div class="row"><div><label for="command">Command</label><input id="command" autocomplete="off" placeholder="l31, t1, b2, x1(12,20), s dimensions, scroll, fm, fh, or q"></div><button id="execute" type="button">Execute</button><button id="close" class="secondary" type="button">Close</button></div>
+  <p id="status"></p>
+  <pre id="output"></pre>
+  <div class="context-label"><span>Context from previous turns</span><span class="muted" id="context-count">0 responses</span></div>
+  <textarea id="context" readonly spellcheck="false" aria-label="Responses already seen in this session"></textarea>
+  <div class="row" style="margin-top:16px"><div><label for="command">Command</label><input id="command" autocomplete="off" placeholder="l31, t1, b2, x1(12,20), s dimensions, scroll, fm, fh, or q"></div><button id="execute" type="button">Execute</button><button id="close" class="secondary" type="button">Close</button></div>
   <div class="commands" aria-label="Command shortcuts">
     <button type="button" data-command="page">Page</button><button type="button" data-command="scroll">Scroll</button><button type="button" data-command="s ">Search</button><button type="button" data-command="fm">Full MD</button><button type="button" data-command="fh">Full HTML</button><button type="button" data-command="r ">Resolve</button>
   </div>
-  <p id="status"></p>
-  <pre id="output"></pre>
 </section>
 
 <script>
 const $ = id => document.getElementById(id);
-let sessionId = ''; let pageId = ''; let server = '';
+let sessionId = ''; let pageId = ''; let server = ''; let contextTurns = []; let serverCheckTimer = null;
 function setStatus(text, error=false) { $('status').textContent = text; $('status').className = error ? 'error' : ''; }
+function setServerIndicator(state, text) {
+  const indicator = $('server-indicator'); indicator.dataset.state = state;
+  $('server-indicator-text').textContent = text;
+}
+async function checkServer() {
+  const value = $('server').value.trim().replace(/\/$/, '');
+  if (!/^https?:\/\//i.test(value)) { setServerIndicator('error', 'Invalid URL'); return; }
+  setServerIndicator('error', 'Checking…');
+  try {
+    const response = await fetch(value + '/openapi.json', {method:'GET', cache:'no-store'});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    setServerIndicator('ok', 'Connected');
+  } catch (_) { setServerIndicator('error', 'Unavailable'); }
+}
+function updateContext() {
+  $('context').value = contextTurns.map(turn => '## ' + turn.label + '\n' + turn.output).join('\n\n');
+  const count = contextTurns.length; $('context-count').textContent = count + (count === 1 ? ' response' : ' responses');
+  $('context').scrollTop = $('context').scrollHeight;
+}
+function appendContext(label, output) {
+  contextTurns.push({label, output}); updateContext();
+}
 function setMeta(headers) {
   if (headers.get('x-session-id')) sessionId = headers.get('x-session-id');
   if (headers.get('x-page-id')) pageId = headers.get('x-page-id');
@@ -115,24 +146,27 @@ async function readText(id) {
 async function runCommand() {
   const raw = $('command').value.trim(); if (!raw || !sessionId) return;
   $('execute').disabled = true; setStatus('Working…');
-  try { show(await handleCommand(raw)); setStatus('Ready'); } catch (error) { setStatus(error.message, true); }
+  try { const response = await handleCommand(raw); appendContext(raw, response); show(response); setStatus('Ready'); } catch (error) { setStatus(error.message, true); }
   finally { $('execute').disabled = false; $('command').focus(); }
 }
 $('open-form').addEventListener('submit', async event => {
   event.preventDefault(); if (sessionId) await closeSession();
   server = $('server').value.trim().replace(/\/$/, ''); const url = $('url').value.trim();
   $('open').disabled = true; setStatus('Opening page…');
-  try { show(await api('/v2/sessions', 'POST', {url:url})); $('console-card').hidden = false; setStatus('Ready — enter a handle or command.'); $('command').focus(); }
+  try { const response = await api('/v2/sessions', 'POST', {url:url}); show(response); contextTurns = []; appendContext('Initial page: ' + url, response); $('console-card').hidden = false; setStatus('Ready — enter a handle or command.'); $('command').focus(); }
   catch (error) { setStatus(error.message, true); }
   finally { $('open').disabled = false; }
 });
 $('execute').addEventListener('click', runCommand);
 $('command').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); runCommand(); } });
+$('server').addEventListener('input', () => { clearTimeout(serverCheckTimer); serverCheckTimer = setTimeout(checkServer, 350); });
+$('server').addEventListener('change', checkServer);
+checkServer();
 for (const button of document.querySelectorAll('[data-command]')) button.addEventListener('click', () => { $('command').value = button.dataset.command; $('command').focus(); });
 async function closeSession() {
   if (!sessionId || !server) return;
   try { await fetch(server + '/v2/sessions/' + encodeURIComponent(sessionId), {method:'DELETE', headers:{'X-Session-Id':sessionId}}); } catch (_) {}
-  sessionId = ''; pageId = ''; $('console-card').hidden = true; $('meta').replaceChildren();
+  sessionId = ''; pageId = ''; contextTurns = []; updateContext(); $('console-card').hidden = true; $('meta').replaceChildren(); show('');
 }
 $('close').addEventListener('click', closeSession);
 window.addEventListener('beforeunload', () => { if (sessionId && server) navigator.sendBeacon(server + '/v2/sessions/' + encodeURIComponent(sessionId)); });
