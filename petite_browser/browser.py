@@ -67,6 +67,10 @@ class BrowserSession:
         import re
         target = self.page.get_by_role("button", name=re.compile(r"^(accept( all| additional)?(?: cookies)?|allow all(?: cookies)?|agree and close)$", re.IGNORECASE)).first
         try:
+            # Locator.inner_text() waits up to Playwright's 30-second default
+            # when no consent banner exists. Probe presence/visibility first.
+            if await target.count() == 0 or not await target.is_visible():
+                return False
             label = (await target.inner_text()).strip().casefold()
             if label in {"accept", "accept all", "accept cookies", "allow all"}:
                 is_consent_context = await target.evaluate("""element => { let node = element; for (let depth = 0; node && depth < 7; depth += 1, node = node.parentElement) { if (/cookie|consent|privacy/i.test(node.innerText || "")) return true; } return false; }""")

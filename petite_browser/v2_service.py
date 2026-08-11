@@ -1146,17 +1146,29 @@ class V2SessionService:
             return f"# {session.page.title}\n\nNo rendered page map is available.\n"
         text_handles: dict[str, str] = dict(session.page.text)
         by_text = {value: key for key, value in text_handles.items()}
-        # The browser-side sibling bucket is deliberately cheap. Promote a
-        # strong Python subtree pattern when a complex result card has too many
-        # optional fields for that first pass (notably Amazon search results).
+        # The browser-side sibling bucket is deliberately cheap. Only run
+        # the expensive Python subtree/LCS pass when it did not already find a
+        # rich card repeat; this avoids paying several seconds on article and
+        # product pages whose geometry already contains the needed buckets.
+        def has_rich_browser_repeat(node: dict[str, Any]) -> bool:
+            candidates = node.get("repeats")
+            if not isinstance(candidates, list):
+                candidates = [node["repeat"]] if node.get("repeat") else []
+            for candidate in candidates:
+                core = set(candidate.get("core", []))
+                if candidate.get("items", 0) >= 5 and "heading" in core and core & {"image", "price", "long_text"}:
+                    return True
+            return any(has_rich_browser_repeat(child) for child in node.get("children", []))
+
         fallback_repeats: dict[int, list[dict[str, Any]]] = {}
-        for pattern in find_repeated_patterns(tree):
-            if pattern["items"] < 5 or pattern["confidence"] < 0.70:
-                continue
-            if not {"heading", "long_text", "price"} & set(pattern["core"]):
-                continue
-            parent_id = pattern["parent_id"]
-            fallback_repeats.setdefault(parent_id, []).append(pattern)
+        if not has_rich_browser_repeat(tree):
+            for pattern in find_repeated_patterns(tree):
+                if pattern["items"] < 5 or pattern["confidence"] < 0.70:
+                    continue
+                if not {"heading", "long_text", "price"} & set(pattern["core"]):
+                    continue
+                parent_id = pattern["parent_id"]
+                fallback_repeats.setdefault(parent_id, []).append(pattern)
 
         def compact(value: str) -> str:
             value = " ".join((value or "").split())
@@ -1234,7 +1246,12 @@ class V2SessionService:
             visit(node)
             return tokens
 
+        local_values_cache: dict[int, list[str]] = {}
+
         def local_values(node: dict[str, Any]) -> list[str]:
+            cache_key = id(node)
+            if cache_key in local_values_cache:
+                return local_values_cache[cache_key]
             values: list[str] = []
             def visit(current: dict[str, Any]) -> None:
                 if (current.get("sourceTag") or current.get("tag")) == "img":
@@ -1274,6 +1291,7 @@ class V2SessionService:
                     index += 2
                 merged.append(current)
                 index += 1
+            local_values_cache[cache_key] = merged
             return merged
 
         def citation_fragment(value: str) -> bool:
@@ -1322,7 +1340,12 @@ class V2SessionService:
                 visit(child)
             return found
 
+        item_title_cache: dict[int, str] = {}
+
         def item_title(node: dict[str, Any]) -> str:
+            cache_key = id(node)
+            if cache_key in item_title_cache:
+                return item_title_cache[cache_key]
             candidates: list[tuple[int, int, str]] = []
 
             def visit(current: dict[str, Any]) -> None:
@@ -1338,9 +1361,16 @@ class V2SessionService:
                     visit(child)
 
             visit(node)
-            return max(candidates, default=(0, 0, ""))[2]
+            result = max(candidates, default=(0, 0, ""))[2]
+            item_title_cache[cache_key] = result
+            return result
+
+        primary_link_cache: dict[int, str | None] = {}
 
         def primary_link_id(node: dict[str, Any]) -> str | None:
+            cache_key = id(node)
+            if cache_key in primary_link_cache:
+                return primary_link_cache[cache_key]
             candidates: list[tuple[int, float, int, str]] = []
             card_title = item_title(node)
 
@@ -1381,7 +1411,9 @@ class V2SessionService:
                     visit(child, is_heading)
 
             visit(node)
-            return max(candidates, default=(0, 0.0, 0, ""))[3] or None
+            result = max(candidates, default=(0, 0.0, 0, ""))[3] or None
+            primary_link_cache[cache_key] = result
+            return result
 
         def table_rows(node: dict[str, Any]) -> list[list[dict[str, Any]]]:
             rows: list[list[dict[str, Any]]] = []
@@ -1503,18 +1535,30 @@ class V2SessionService:
             if right_content:
                 sidebar_edge = candidate_edge
 
+        heading_count_cache: dict[int, int] = {}
+
         def heading_count(node: dict[str, Any]) -> int:
+            cache_key = id(node)
+            if cache_key in heading_count_cache:
+                return heading_count_cache[cache_key]
             tag = node.get("sourceTag") or node.get("tag") or ""
-            return int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in node.get("children", []))
+            result = int(bool(re.fullmatch(r"h[1-6]", tag))) + sum(heading_count(child) for child in node.get("children", []))
+            heading_count_cache[cache_key] = result
+            return result
 
         def direct_repeat_members(node: dict[str, Any], repeat: dict[str, Any]) -> list[dict[str, Any]]:
             children = node.get("children", [])
             indexes = repeat.get("indexes", list(range(len(children))))
             return [children[index] for index in indexes if 0 <= index < len(children)]
 
+        nested_linked_items_cache: dict[tuple[int, int], list[dict[str, Any]]] = {}
+
         def nested_linked_items(node: dict[str, Any], depth: int = 0) -> list[dict[str, Any]]:
             if depth > 3:
                 return []
+            cache_key = (id(node), depth)
+            if cache_key in nested_linked_items_cache:
+                return nested_linked_items_cache[cache_key]
             source_tag = node.get("sourceTag") or node.get("tag")
             if source_tag in {"p", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "th", "td"}:
                 return []
@@ -1549,9 +1593,16 @@ class V2SessionService:
                 nested = nested_linked_items(child, depth + 1)
                 if nested:
                     choices.append(nested)
-            return max(choices, key=len, default=[])
+            result = max(choices, key=len, default=[])
+            nested_linked_items_cache[cache_key] = result
+            return result
+
+        member_features_cache: dict[int, set[str]] = {}
 
         def member_features(node: dict[str, Any]) -> set[str]:
+            cache_key = id(node)
+            if cache_key in member_features_cache:
+                return member_features_cache[cache_key]
             features: set[str] = set()
             values = local_values(node)
             if values:
@@ -1575,6 +1626,7 @@ class V2SessionService:
                     visit(child)
 
             visit(node)
+            member_features_cache[cache_key] = features
             return features
 
         def promote_nested_items(repeat: dict[str, Any], members: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1621,7 +1673,12 @@ class V2SessionService:
                     return True
             return False
 
+        usable_repeats_cache: dict[int, list[dict[str, Any]]] = {}
+
         def usable_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
+            cache_key = id(node)
+            if cache_key in usable_repeats_cache:
+                return usable_repeats_cache[cache_key]
             browser_repeats = node.get("repeats")
             if not isinstance(browser_repeats, list):
                 browser_repeats = [node["repeat"]] if node.get("repeat") else []
@@ -1664,6 +1721,7 @@ class V2SessionService:
                 if link_strip:
                     repeat["kind"] = "link_strip"
                 accepted.append(repeat)
+            usable_repeats_cache[cache_key] = accepted
             return accepted
 
         def repeat_key(repeat: dict[str, Any]) -> tuple[tuple[int, ...], str, int]:
