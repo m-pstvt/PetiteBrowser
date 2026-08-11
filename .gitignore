@@ -127,6 +127,7 @@ tmp/
 benchmark/results.jsonl
 benchmark/openrouter-results.jsonl
 benchmark/extraction-quality-results.jsonl
+benchmark/*.jsonl
 env/
 venv/
 ENV/
