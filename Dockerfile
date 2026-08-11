@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Install the package first, then the matching Playwright Chromium browser.
-COPY pyproject.toml README.md LICENSE llm.md search.md ./
+COPY pyproject.toml README.md LICENSE llm.md ./
 COPY petite_browser ./petite_browser
 COPY benchmark ./benchmark
 RUN pip install --no-cache-dir . \
