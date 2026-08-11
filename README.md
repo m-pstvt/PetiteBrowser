@@ -127,6 +127,15 @@ dashboard are used by that process and are not supplied by this project.
 The comparison tools are for experiments, not a guarantee that one provider
 will outperform another on every task.
 
+## Security
+
+The API and local dashboard do not provide production authentication by default.
+Bind them to localhost or a trusted private network, or put them behind an
+authenticated HTTPS reverse proxy before exposing them beyond your machine.
+The default CORS policy is permissive for local debugging and should be
+restricted with `PETITE_CORS_ORIGINS` in a controlled deployment. Do not place
+API keys in URLs, source files, benchmark logs, or client-side code.
+
 ## Privacy and storage
 
 Petite Browser is designed to run locally or in infrastructure you control.
