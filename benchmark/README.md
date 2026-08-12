@@ -34,7 +34,7 @@ set `OPENROUTER_API_KEY` and run:
 
 The model defaults to `openrouter/auto`; select another model with
 `--model`. The script appends the task to `llm.md`, opens the URL through the
-local V2 API, executes tool calls until the model answers, and appends the
+local API, executes tool calls until the model answers, and appends the
 complete run (answer, tool calls, per-call usage, and reported cost) to
 `benchmark/agent-results.jsonl`.
 
@@ -109,7 +109,7 @@ OpenRouter's is `mistralai/mistral-medium-3-5`.
 
 ## Local comparison page
 
-Start the V2 API first, then start the dashboard:
+Start the API first, then start the dashboard:
 
 ```bash
 .venv/bin/python benchmark/test_page.py

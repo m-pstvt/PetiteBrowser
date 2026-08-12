@@ -138,6 +138,8 @@ The default CORS policy is permissive for local debugging and should be
 restricted with `PETITE_CORS_ORIGINS` in a controlled deployment. Do not place
 API keys in URLs, source files, benchmark logs, or client-side code.
 
+See [SECURITY.md](SECURITY.md) for deployment and vulnerability-reporting guidance.
+
 ## Privacy and storage
 
 Petite Browser is designed to run locally or in infrastructure you control.
