@@ -784,7 +784,7 @@ class BrowserSession:
             ))
         except Exception:
             pass
-        if (((not url_changed and has_search_url) or submit_error)
+        if (not url_changed and (has_search_url or submit_error)
                 and (control.get("form_method") or "GET").upper() == "GET"):
             # Some commerce forms handle Enter through client-side code without
             # navigating. A GET action remains a reliable fallback contract.
