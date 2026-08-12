@@ -888,7 +888,11 @@ class BrowserSession:
         return await self.page.evaluate(r"""({viewportOnly, maxNodes}) => {
             const semanticTags = new Set(['main', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'figure', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
             const atomicTextTags = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'blockquote', 'figcaption', 'dt', 'dd', 'th', 'td']);
-            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, nav, footer, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+            // Navigation inside the primary content can be real page data
+            // (Wikipedia's language/project lists, article TOCs), unlike the
+            // global header navigation handled separately. Keep it in the
+            // geometry map; only explicit navigation landmarks are omitted.
+            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const componentOf = element => {
                 const stateClass = /^(?:active|current|selected|visible|hidden|open|closed|disabled|enabled|focus|hover|loaded|loading|swiper-slide-(?:active|next|prev|visible|fully-visible)|slick-(?:active|current))$/i;
@@ -1114,6 +1118,26 @@ class BrowserSession:
                 tree = walk(document.body);
             }
             tree ||= {tag: 'body', sourceTag: 'body', label: '', text: '', state: 'visible', rect: [0, 0, 0, 0], children: []};
+            // Wikimedia-style portals put useful project/app links in a
+            // visible footer rather than the primary <main>. Include that
+            // structured project footer without reintroducing ordinary
+            // ecommerce/legal footers on every page.
+            const footer = document.querySelector('footer');
+            const projectFooter = footer && footer.querySelector(
+                '[class*="other-project" i], [class*="sister-project" i], [class*="related-project" i], [data-jsl10n*="portal" i]'
+            );
+            if (projectFooter && footer !== root) {
+                const savedVisited = visited;
+                const footerTree = walk(footer);
+                visited = savedVisited;
+                if (footerTree) {
+                    tree.children = [...(tree.children || []), footerTree]
+                        .sort((left, right) => left.rect[1] - right.rect[1] || left.rect[0] - right.rect[0]);
+                    const right = Math.max(tree.rect[0] + tree.rect[2], footerTree.rect[0] + footerTree.rect[2]);
+                    const bottom = Math.max(tree.rect[1] + tree.rect[3], footerTree.rect[1] + footerTree.rect[3]);
+                    tree.rect = [tree.rect[0], Math.min(tree.rect[1], footerTree.rect[1]), right - tree.rect[0], bottom - Math.min(tree.rect[1], footerTree.rect[1])];
+                }
+            }
             annotateRepeats(tree);
             return tree;
         }""", {"viewportOnly": viewport_only, "maxNodes": max(100, min(max_nodes, 10000))})
