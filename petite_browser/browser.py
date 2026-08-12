@@ -474,6 +474,15 @@ class BrowserSession:
                     && box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight
                     && box.right > 0 && box.left < innerWidth;
             };
+            // Search fields may be mounted above/below the current viewport
+            // after SPA hydration restores scroll. They remain valid controls;
+            // execute_search() scrolls them into view before filling.
+            const rendered = element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'
+                    && box.width > 0 && box.height > 0;
+            };
             const hidden = element => {
                 const style = getComputedStyle(element);
                 const box = element.getBoundingClientRect();
@@ -531,7 +540,9 @@ class BrowserSession:
                 const queryParam = name || searchParam || 'q';
                 const isVisible = visible(field);
                 let opener = null;
-                if (!isVisible) {
+                if (!rendered(field)) {
+                    // A genuinely hidden dialog field still needs a visible
+                    // opener; offscreen-but-rendered fields do not.
                     const id = field.id;
                     if (id) opener = document.querySelector(`[aria-controls="${CSS.escape(id)}"]`);
                     if (!opener) opener = field.closest('details')?.querySelector('summary');
