@@ -135,13 +135,19 @@ class BrowserSession:
             const markers = [...root.querySelectorAll('[aria-busy="true"], [alt], [aria-label], span, div, p')]
                 .filter(marker).length;
             const dynamicShells = root.querySelectorAll(
-                '[aria-roledescription="carousel"], [class*="carousel" i], [class*="swiper" i], [class*="slick-" i], [data-testid*="carousel" i]'
+                '[aria-roledescription="carousel"], [class*="carousel" i], [class*="swiper" i], [class*="slick-" i], [data-testid*="carousel" i], [class*="is-loading" i], [class*="locationlist" i]:not(:empty)'
             ).length;
+            const dynamicLoading = [...root.querySelectorAll('[aria-busy="true"], [class*="is-loading" i]')].some(element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return style.display !== 'none' && style.visibility !== 'hidden' && (box.width || box.height);
+            });
             const signature = [clean(root.innerText).length, root.querySelectorAll('a[href]').length,
                 root.querySelectorAll('img[src], img[srcset]').length].join(':');
             return {
                 markers,
                 dynamic_shells: dynamicShells,
+                dynamic_loading: dynamicLoading,
                 signature,
                 y: window.scrollY,
                 height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
@@ -166,7 +172,7 @@ class BrowserSession:
                 stable_samples = stable_samples + 1 if signature == previous_signature else 0
                 previous_signature = signature
                 initial = current
-                if stabilization_steps >= minimum_observation and stable_samples >= 2:
+                if stabilization_steps >= minimum_observation and stable_samples >= 2 and not current.get("dynamic_loading"):
                     break
         if initial["markers"] < 3:
             return {"attempted": bool(stabilization_steps), "steps": stabilization_steps,
