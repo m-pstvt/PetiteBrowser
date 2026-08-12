@@ -68,6 +68,17 @@ docker run --rm -p 8000:8000 petite-browser
 
 The API is then available at `http://127.0.0.1:8000`.
 
+To run the local MCP adapter after the API is running:
+
+```bash
+.venv/bin/python -m pip install -e .
+.venv/bin/petite-browser-mcp --server http://127.0.0.1:8000
+```
+
+Configure your MCP client to launch `petite-browser-mcp` over stdio. The MCP
+adapter is a thin client of the HTTP API and keeps browser sessions in the
+MCP server process.
+
 To run the API and comparison dashboard together:
 
 ```bash
@@ -120,7 +131,8 @@ The repository includes:
 - `tools/browse.py`, a terminal debugger for opening pages and using handles;
 - the `/browse` web debugger for inspecting sessions interactively;
 - a comparison dashboard for running Petite Browser, Jina Reader, OpenRouter
-  web search, and optional Hyperbrowser comparisons; and
+  web search, and optional Hyperbrowser comparisons;
+- a local MCP server exposing the same browser session actions over stdio; and
 - benchmark scripts for recording token, cost, answer, and latency metrics.
 
 Comparison providers require your own keys. Keys entered into the local
@@ -175,8 +187,10 @@ data you process.
 ## Project status
 
 This 0.1 release is experimental and focused on low-token reading and basic
-navigation. An MCP server is planned but is not included in this release. More
-extensive interaction and form support may be added in future versions.
+navigation. A local MCP server is included for agent clients. It exposes reading and
+navigation tools over stdio; form submission and other consequential actions
+remain deliberately restricted. More extensive interaction support may be added
+in future versions.
 
 ## License
 
