@@ -10,10 +10,19 @@ Run locally over stdio:
 from __future__ import annotations
 
 import argparse
+import warnings
 from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+
+# MCP 1.29 currently triggers this non-actionable settings warning while
+# constructing FastMCP on Python 3.10. Keep other warnings visible.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Field 'lifespan' has an incomplete definition:.*",
+    module=r"pydantic_settings\.sources\.utils",
+)
 
 
 class PetiteAPIError(RuntimeError):
