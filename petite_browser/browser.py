@@ -166,11 +166,46 @@ class BrowserSession:
             raise RuntimeError("browser session is not open")
         result = await self.page.evaluate(r"""() => {
             let changed = 0;
-            for (const element of document.querySelectorAll('a[target], area[target], form[target]')) {
-                const target = (element.getAttribute('target') || '').trim().toLowerCase();
-                if (target && target !== '_self') {
-                    element.setAttribute('target', '_self');
-                    changed += 1;
+            const normalize = root => {
+                const elements = [];
+                if (root?.matches?.('a[target], area[target], form[target]')) elements.push(root);
+                elements.push(...(root?.querySelectorAll?.('a[target], area[target], form[target]') || []));
+                for (const element of elements) {
+                    const target = (element.getAttribute('target') || '').trim().toLowerCase();
+                    if (target && target !== '_self') {
+                        element.setAttribute('target', '_self');
+                        changed += 1;
+                    }
+                }
+            };
+            normalize(document);
+            if (!window.__petiteSameTab) {
+                window.__petiteSameTab = true;
+                // EPA and similar SPAs can reinsert result anchors after the
+                // page has been rendered. Keep newly mounted links same-tab.
+                window.__petiteSameTabObserver = new MutationObserver(records => {
+                    for (const record of records) {
+                        for (const node of record.addedNodes) if (node.nodeType === Node.ELEMENT_NODE) normalize(node);
+                        if (record.type === 'attributes') normalize(record.target);
+                    }
+                });
+                window.__petiteSameTabObserver.observe(document.documentElement, {
+                    subtree: true, childList: true, attributes: true, attributeFilter: ['target']
+                });
+                // A capture listener runs before the browser's default link
+                // action, covering a target that was just set by page JS.
+                document.addEventListener('click', event => {
+                    const link = event.target?.closest?.('a[target], area[target]');
+                    if (link && (link.target || '').toLowerCase() !== '_self') link.target = '_self';
+                }, true);
+                // Treat script-driven popup navigation as ordinary page
+                // navigation. Return the current window for compatibility.
+                if (!window.__petiteOriginalOpen) {
+                    window.__petiteOriginalOpen = window.open;
+                    window.open = (url, ...args) => {
+                        if (url && url !== 'about:blank') window.location.assign(url);
+                        return window;
+                    };
                 }
             }
             return changed;
