@@ -458,6 +458,39 @@ class BrowserSession:
                     readonly: !!field.readOnly,
                 });
             });
+            // Some sites mount the actual input only after a search icon or
+            // button is clicked. Register the visible opener so the API can
+            // click it before rediscovering the field.
+            if (!candidates.length) {
+                const openerCandidates = [...document.querySelectorAll('button, [role="button"], a')].map((element, index) => {
+                    const box = element.getBoundingClientRect();
+                    const style = getComputedStyle(element);
+                    const label = clean(element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || '');
+                    if (!label || !/search|find/i.test(label)
+                        || /newsletter|subscribe|filter|sort/i.test(label)
+                        || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
+                        || box.width <= 0 || box.height <= 0 || box.bottom <= 0 || box.top >= innerHeight
+                        || box.right <= 0 || box.left >= innerWidth) return null;
+                    const key = `pb-search-opener-${index}`;
+                    element.setAttribute('data-petite-browser-search-opener', key);
+                    return {
+                        label: label.length > 80 ? label.slice(0, 80) : label,
+                        field_selector: '',
+                        submit_selector: '',
+                        opener_selector: `[data-petite-browser-search-opener="${key}"]`,
+                        form_selector: '',
+                        submit_mode: 'opener',
+                        form_action: '',
+                        search_action: '',
+                        form_method: 'GET',
+                        query_param: 'q',
+                        confidence: .8,
+                        visible: true,
+                        readonly: false,
+                    };
+                }).filter(Boolean);
+                candidates.push(...openerCandidates.slice(0, 3));
+            }
             candidates.sort((left, right) => right.confidence - left.confidence || Number(right.visible) - Number(left.visible));
             const result = [];
             const seen = new Set();
@@ -503,25 +536,28 @@ class BrowserSession:
             except Exception:
                 return False
 
-        field = self.page.locator(control["field_selector"]).first
+        field_selector = control.get("field_selector") or ""
+        field = self.page.locator(field_selector).first if field_selector else None
         opener_selector = control.get("opener_selector") or ""
         if opener_selector:
             opener = self.page.locator(opener_selector).first
             if await reveal(opener):
                 await opener.click(timeout=5_000)
-                await self.page.wait_for_timeout(100)
-        if not await reveal(field):
-            # The header may have been rebuilt while scrolling. Rediscover the
-            # visible search control after returning to the top, preserving the
-            # original handle's label when possible.
+                await self.page.wait_for_timeout(200)
+        if field is None or not await reveal(field):
+            # The header may have been rebuilt while scrolling, or an opener may
+            # have just mounted a dialog. Rediscover the editable search field.
             try:
                 candidates = await self.search_controls()
             except Exception:
                 candidates = []
             label = (control.get("label") or "").casefold()
-            refreshed = next((candidate for candidate in candidates
-                              if not label or label in (candidate.get("label") or "").casefold()
-                              or (candidate.get("label") or "").casefold() in label), None)
+            matching = [candidate for candidate in candidates
+                        if not label or label in (candidate.get("label") or "").casefold()
+                        or (candidate.get("label") or "").casefold() in label]
+            refreshed = next((candidate for candidate in matching if candidate.get("field_selector") and not candidate.get("readonly")), None)
+            if refreshed is None:
+                refreshed = next((candidate for candidate in candidates if candidate.get("field_selector") and not candidate.get("readonly")), None)
             if refreshed:
                 control = {**control, **refreshed}
                 field = self.page.locator(control["field_selector"]).first
@@ -530,8 +566,8 @@ class BrowserSession:
                     opener = self.page.locator(opener_selector).first
                     if await reveal(opener):
                         await opener.click(timeout=5_000)
-                        await self.page.wait_for_timeout(100)
-            if not await reveal(field):
+                        await self.page.wait_for_timeout(200)
+            if field is None or not await reveal(field):
                 raise RuntimeError("search field is unavailable")
 
         # Some sites (notably Algolia/React storefronts) expose a visible

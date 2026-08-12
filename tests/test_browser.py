@@ -203,6 +203,48 @@ def test_execute_search_falls_back_to_get_search_url_when_submit_does_not_naviga
     assert page.goto_calls[-1][0] == "https://example.test/search?q=table+lamp"
 
 
+def test_execute_search_clicks_opener_and_rediscovers_mounted_field():
+    class MountedSearchPage(SearchPage):
+        def __init__(self):
+            super().__init__()
+            self.opener = SearchLocator(visible=True)
+
+        def locator(self, selector):
+            return self.opener if "opener" in selector else self.field
+
+        async def search_controls(self):
+            assert self.opener.clicked is True
+            self.field.visible = True
+            return [{
+                "label": "Search",
+                "field_selector": "[data-search-field]",
+                "submit_selector": "",
+                "opener_selector": "",
+                "form_selector": "",
+                "submit_mode": "enter",
+                "form_method": "GET",
+                "query_param": "q",
+                "readonly": False,
+            }]
+
+    session = BrowserSession()
+    page = MountedSearchPage()
+    session.page = page
+    session.search_controls = page.search_controls
+
+    result = run(session.execute_search({
+        "field_selector": "",
+        "submit_selector": "",
+        "opener_selector": "[data-search-opener]",
+        "label": "Click here to search",
+    }, "earthquake"))
+
+    assert result["changed"] is False
+    assert page.opener.clicked is True
+    assert page.field.filled == "earthquake"
+    assert page.field.pressed == "Enter"
+
+
 def test_execute_search_restores_an_offscreen_registered_field():
     session = BrowserSession()
     page = SearchPage()
