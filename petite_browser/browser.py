@@ -638,7 +638,7 @@ class BrowserSession:
                     const box = element.getBoundingClientRect();
                     const style = getComputedStyle(element);
                     const label = clean(element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || '');
-                    if (!label || !/search|find/i.test(label)
+                    if (!label || !/^(?:search|find(?: stores?| locations?)?|search (?:this )?(?:site|page)|find near me)$/i.test(label)
                         || /newsletter|subscribe|filter|sort/i.test(label)
                         || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
                         || box.width <= 0 || box.height <= 0 || box.bottom <= 0 || box.top >= innerHeight
@@ -675,6 +675,38 @@ class BrowserSession:
             }
             return result;
         }""")
+
+    async def wait_for_search_results(self, *, timeout_ms: int = 60_000) -> dict[str, Any]:
+        """Wait for a dynamic search page to expose result records."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        timeout_ms = max(1_000, min(int(timeout_ms), 60_000))
+        started = monotonic()
+        while True:
+            state = await self.page.evaluate(r"""() => {
+                const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+                const root = document.querySelector('main, [role="main"], article') || document.body;
+                const path = location.pathname.toLowerCase();
+                const applicable = /(?:\/search|\/results?|\/find|epasearch)/i.test(path)
+                    || [...new URLSearchParams(location.search).keys()].some(key => /^(?:q|query|search|term|keyword|querytext)$/i.test(key));
+                if (!applicable) return {applicable: false, ready: true, count: 0};
+                const text = clean(root.innerText);
+                const empty = /(?:no results?|no matches?|did not match|0 results?|nothing found|try another search)/i.test(text);
+                const visible = element => { const box = element.getBoundingClientRect(); const style = getComputedStyle(element); return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && box.width > 0 && box.height > 0; };
+                const epa = [...document.querySelectorAll('dt.searchresult')].filter(visible).length;
+                const cards = [...root.querySelectorAll('article, [class*="search-result" i], [class*="result-item" i], [data-testid*="result" i]')].filter(visible).length;
+                const links = [...root.querySelectorAll('a[href]')].filter(link => visible(link) && !link.closest('header, nav, footer, aside, [role="navigation"]') && clean(link.innerText || link.getAttribute('aria-label')).length > 2).length;
+                const count = Math.max(epa, cards, Math.min(links, 20));
+                const isEpa = /epasearch/i.test(path);
+                const ready = empty || (isEpa ? epa >= 2 : cards >= 2 || (links >= 3 && text.length > 120));
+                return {applicable: true, ready, count};
+            }""")
+            if not state.get("applicable") or state.get("ready"):
+                return {**state, "settled": True, "timed_out": False, "elapsed_ms": round((monotonic() - started) * 1000)}
+            elapsed = (monotonic() - started) * 1000
+            if elapsed >= timeout_ms:
+                return {**state, "settled": False, "timed_out": True, "elapsed_ms": round(elapsed)}
+            await self.page.wait_for_timeout(250)
 
     async def execute_search(self, control: dict[str, Any], query: str) -> dict[str, Any]:
         """Fill and submit one registered site-search control.
@@ -830,6 +862,7 @@ class BrowserSession:
                 poll_ms=250,
                 stable_polls=3,
             )
+            await self.wait_for_search_results(timeout_ms=60_000)
         else:
             await self.page.wait_for_timeout(500)
         after_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
@@ -863,6 +896,7 @@ class BrowserSession:
                             poll_ms=250,
                             stable_polls=3,
                         )
+                        await self.wait_for_search_results(timeout_ms=60_000)
                     after_url = self.page.url
                     changed = after_url != before_url
                 else:
