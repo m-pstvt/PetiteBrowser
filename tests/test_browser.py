@@ -261,3 +261,33 @@ def test_execute_search_restores_an_offscreen_registered_field():
     assert page.field.scrolled is True
     assert page.field.filled == "Stonehenge"
     assert page.field.pressed == "Enter"
+
+def test_wait_for_content_settle_waits_for_stable_semantic_signature():
+    class SettlingPage:
+        def __init__(self):
+            self.states = iter([
+                {"supported": True, "signature": "old", "ready": False, "loading": True},
+                {"supported": True, "signature": "new", "ready": True, "loading": True},
+                {"supported": True, "signature": "new", "ready": True, "loading": False},
+                {"supported": True, "signature": "new", "ready": True, "loading": False},
+            ])
+            self.waits = 0
+
+        async def evaluate(self, script, *args):
+            return next(self.states)
+
+        async def wait_for_timeout(self, delay):
+            self.waits += 1
+
+    session = BrowserSession()
+    page = SettlingPage()
+    session.page = page
+
+    result = run(session.wait_for_content_settle(
+        previous_signature="old", poll_ms=100, stable_polls=2, timeout_ms=1_000
+    ))
+
+    assert result["settled"] is True
+    assert result["timed_out"] is False
+    assert result["signature"] == "new"
+    assert page.waits == 3

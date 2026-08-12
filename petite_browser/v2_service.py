@@ -514,6 +514,8 @@ class V2SessionService:
             await browser.open()
             final_url = await browser.navigate(url)
             await browser.dismiss_transient_overlays()
+            if hasattr(browser, "wait_for_content_settle"):
+                await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
             await browser.hydrate_lazy_content()
             now = self._now()
             session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
@@ -543,6 +545,8 @@ class V2SessionService:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         final_url = await session.browser.navigate(target)
         await session.browser.dismiss_transient_overlays()
+        if hasattr(session.browser, "wait_for_content_settle"):
+            await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
         await session.browser.hydrate_lazy_content()
         session.revision += 1
         session.page = await self._render(session, final_url)

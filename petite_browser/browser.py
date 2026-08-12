@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from time import monotonic
 from typing import Any
 from .cookie_consent import ACCEPT_COOKIES_SCRIPT
 
@@ -58,6 +59,98 @@ class BrowserSession:
             raise ValueError("url must use http or https")
         await self.page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         return self.page.url
+
+    async def content_state(self) -> dict[str, Any]:
+        """Return a compact readiness/signature snapshot of rendered content."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        data = await self.page.evaluate(r"""() => {
+            const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+            const primary = document.querySelector('main, [role="main"], article');
+            const root = primary || document.body;
+            const text = clean(root?.innerText || '');
+            const bodyText = clean(document.body?.innerText || '');
+            const visible = element => {
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return style.display !== 'none' && style.visibility !== 'hidden'
+                    && style.opacity !== '0' && box.width > 0 && box.height > 0;
+            };
+            const activeLoading = [...document.querySelectorAll('[aria-busy="true"], [role="progressbar"], [class*="loading" i], [class*="spinner" i], [class*="skeleton" i], [class*="preloader" i]')].some(element => {
+                if (!visible(element)) return false;
+                const box = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                const classes = `${element.className || ''}`;
+                if (element.getAttribute('aria-busy') === 'true' || element.getAttribute('role') === 'progressbar') return true;
+                if (/spinner|skeleton|preloader/i.test(classes)) return true;
+                // Persistent list shells such as Ace's `.scrollable-section.is-loading`
+                // are not blocking unless they are a large empty overlay.
+                return /loading/i.test(classes) && !clean(element.innerText)
+                    && (style.position === 'fixed' || (box.width >= innerWidth * .6 && box.height >= innerHeight * .6));
+            });
+            let hash = 2166136261;
+            for (const character of `${text.slice(0, 12000)}|${location.href}|${root?.querySelectorAll('h1,h2,h3,h4,h5,h6,article,p,li,a[href]').length || 0}`) {
+                hash ^= character.charCodeAt(0);
+                hash = Math.imul(hash, 16777619);
+            }
+            return {
+                supported: true,
+                signature: `${(hash >>> 0).toString(16)}:${text.length}:${root?.querySelectorAll('article,h1,h2,h3,h4,h5,h6,a[href]').length || 0}`,
+                ready: Boolean((primary && text.length > 20) || (!primary && bodyText.length > 120)),
+                loading: activeLoading,
+                text_length: text.length,
+            };
+        }""")
+        if not isinstance(data, dict):
+            return {"supported": False, "signature": "", "ready": True, "loading": False}
+        return data
+
+    async def wait_for_content_settle(
+        self,
+        *,
+        previous_signature: str | None = None,
+        timeout_ms: int = 60_000,
+        poll_ms: int = 250,
+        stable_polls: int = 3,
+    ) -> dict[str, Any]:
+        """Wait until semantic content is ready and stable.
+
+        A fixed delay is too early for slow React/SPA pages and too late for
+        fast pages. Poll the meaningful content signature instead, requiring
+        several unchanged samples. The timeout is only a safety ceiling.
+        """
+        timeout_ms = max(1_000, min(int(timeout_ms), 60_000))
+        poll_ms = max(100, min(int(poll_ms), 1_000))
+        stable_polls = max(2, min(int(stable_polls), 6))
+        started = monotonic()
+        state = await self.content_state()
+        if not state.get("supported"):
+            return {**state, "settled": True, "timed_out": False, "elapsed_ms": 0}
+        baseline = previous_signature
+        last_signature = None
+        stable = 0
+        changed = baseline is None
+        while True:
+            signature = state.get("signature") or ""
+            if baseline is not None and signature != baseline:
+                changed = True
+            if state.get("loading"):
+                last_signature = signature
+                stable = 0
+            elif signature == last_signature:
+                stable += 1
+            else:
+                last_signature = signature
+                stable = 1
+            if changed and state.get("ready") and not state.get("loading") and stable >= stable_polls:
+                return {**state, "settled": True, "timed_out": False,
+                        "elapsed_ms": round((monotonic() - started) * 1000)}
+            elapsed = (monotonic() - started) * 1000
+            if elapsed >= timeout_ms:
+                return {**state, "settled": False, "timed_out": True,
+                        "elapsed_ms": round(elapsed)}
+            await self.page.wait_for_timeout(poll_ms)
+            state = await self.content_state()
 
 
     async def dismiss_cookie_consent(self) -> bool:
@@ -624,6 +717,10 @@ class BrowserSession:
             # dialog frameworks can transiently report false while mounting.
         before_url = self.page.url
         before_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
+        try:
+            before_state = await self.content_state()
+        except Exception:
+            before_state = {"supported": False, "signature": ""}
         await field.fill(query)
         submit_selector = control.get("submit_selector")
         if submit_selector:
@@ -636,7 +733,15 @@ class BrowserSession:
             await field.press("Enter")
         else:
             await field.press("Enter")
-        await self.page.wait_for_timeout(500)
+        if before_state.get("supported"):
+            await self.wait_for_content_settle(
+                previous_signature=before_state.get("signature"),
+                timeout_ms=60_000,
+                poll_ms=250,
+                stable_polls=3,
+            )
+        else:
+            await self.page.wait_for_timeout(500)
         after_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
         after_url = self.page.url
         url_changed = after_url != before_url
@@ -661,6 +766,13 @@ class BrowserSession:
             if fallback_url:
                 if fallback_url != before_url:
                     await self.navigate(fallback_url)
+                    if before_state.get("supported"):
+                        await self.wait_for_content_settle(
+                            previous_signature=before_state.get("signature"),
+                            timeout_ms=60_000,
+                            poll_ms=250,
+                            stable_polls=3,
+                        )
                     after_url = self.page.url
                     changed = after_url != before_url
                 else:
