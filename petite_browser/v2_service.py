@@ -1416,7 +1416,17 @@ class V2SessionService:
                     # A headline is the card's primary action. BBC-style
                     # cards also include category and attribution links, so a
                     # heading-associated link must outrank those by position.
-                    candidates.append((1 if is_heading else 0, similarity(card_title, link_hint(link_id, value)), len(value) or 1, link_id))
+                    # Search cards commonly contain a generic secondary
+                    # action ("Show more", "Read more", etc.) which points
+                    # back to the search page. It must never displace the
+                    # card's real title link when choosing the item's handle.
+                    generic_action = bool(re.fullmatch(
+                        r"(?:show|read|view|see|learn|open|more)(?:\s+(?:more|all|details|results|story|article|options))?"
+                        r"|(?:load|view)\s+more|next|previous|back|close",
+                        value.casefold(),
+                    ))
+                    priority = 0 if generic_action else (2 if is_heading else 1)
+                    candidates.append((priority, similarity(card_title, link_hint(link_id, value)), len(value) or 1, link_id))
                 for child in current.get("children", []):
                     visit(child, is_heading)
 
