@@ -517,6 +517,8 @@ class V2SessionService:
             if hasattr(browser, "wait_for_content_settle"):
                 await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
             await browser.hydrate_lazy_content()
+            if hasattr(browser, "force_same_tab"):
+                await browser.force_same_tab()
             now = self._now()
             session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
             session.page = await self._render(session, final_url)
@@ -548,6 +550,8 @@ class V2SessionService:
         if hasattr(session.browser, "wait_for_content_settle"):
             await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
         await session.browser.hydrate_lazy_content()
+        if hasattr(session.browser, "force_same_tab"):
+            await session.browser.force_same_tab()
         session.revision += 1
         session.page = await self._render(session, final_url)
         return session, self._markdown(session)
@@ -571,6 +575,8 @@ class V2SessionService:
         final_url = result.get("url") or session.page.url
         await session.browser.dismiss_transient_overlays()
         await session.browser.hydrate_lazy_content()
+        if hasattr(session.browser, "force_same_tab"):
+            await session.browser.force_same_tab()
         session.revision += 1
         session.page = await self._render(session, final_url)
         return session, self._markdown(session)

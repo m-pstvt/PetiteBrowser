@@ -153,6 +153,30 @@ class BrowserSession:
             state = await self.content_state()
 
 
+    async def force_same_tab(self) -> int:
+        """Make ordinary page navigation stay in this session's tab.
+
+        Many search providers mark every result with ``target=_blank``. That
+        is useful for human browsing but creates an untracked Playwright page
+        for an agent. Normalize links/forms after each rendered page settles;
+        API follow() already uses the current page directly, while interactive
+        clicks now have the same single-tab behavior.
+        """
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        result = await self.page.evaluate(r"""() => {
+            let changed = 0;
+            for (const element of document.querySelectorAll('a[target], area[target], form[target]')) {
+                const target = (element.getAttribute('target') || '').trim().toLowerCase();
+                if (target && target !== '_self') {
+                    element.setAttribute('target', '_self');
+                    changed += 1;
+                }
+            }
+            return changed;
+        }""")
+        return int(result or 0)
+
     async def dismiss_cookie_consent(self) -> bool:
         """Click a visible, explicit cookie-consent action through Playwright."""
         if self.page is None:
