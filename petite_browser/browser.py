@@ -734,16 +734,36 @@ class BrowserSession:
             before_state = {"supported": False, "signature": ""}
         await field.fill(query)
         submit_selector = control.get("submit_selector")
+        submit_error = False
         if submit_selector:
             submit = self.page.locator(submit_selector).first
             if await submit.is_visible() and await submit.is_enabled():
-                await submit.click(timeout=10_000)
+                try:
+                    await submit.click(timeout=10_000)
+                except Exception:
+                    # Consent/ad layers can briefly intercept pointer events
+                    # even though the underlying form is usable. Try the
+                    # keyboard path, then use the GET action fallback below.
+                    submit_error = True
+                    try:
+                        await field.press("Enter")
+                    except Exception:
+                        pass
             else:
-                await field.press("Enter")
+                try:
+                    await field.press("Enter")
+                except Exception:
+                    submit_error = True
         elif control.get("submit_mode") == "form":
-            await field.press("Enter")
+            try:
+                await field.press("Enter")
+            except Exception:
+                submit_error = True
         else:
-            await field.press("Enter")
+            try:
+                await field.press("Enter")
+            except Exception:
+                submit_error = True
         if before_state.get("supported"):
             await self.wait_for_content_settle(
                 previous_signature=before_state.get("signature"),
@@ -764,7 +784,7 @@ class BrowserSession:
             ))
         except Exception:
             pass
-        if (not url_changed and has_search_url
+        if (((not url_changed and has_search_url) or submit_error)
                 and (control.get("form_method") or "GET").upper() == "GET"):
             # Some commerce forms handle Enter through client-side code without
             # navigating. A GET action remains a reliable fallback contract.

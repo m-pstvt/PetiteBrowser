@@ -203,6 +203,41 @@ def test_execute_search_falls_back_to_get_search_url_when_submit_does_not_naviga
     assert page.goto_calls[-1][0] == "https://example.test/search?q=table+lamp"
 
 
+def test_execute_search_falls_back_to_get_when_submit_click_is_intercepted():
+    class InterceptedLocator(SearchLocator):
+        async def click(self, *, timeout):
+            raise RuntimeError("pointer intercepted")
+
+    class InterceptedPage(SearchPage):
+        def __init__(self):
+            super().__init__()
+            self.submit = InterceptedLocator(visible=True)
+            self.field.visible = True
+            self.url = "https://example.test/home"
+
+        def locator(self, selector):
+            return self.submit if "submit" in selector else self.field
+
+        async def evaluate(self, script, *args):
+            if "new URL" in script:
+                return "https://example.test/gsearch?q=taxonomy"
+            return ""
+
+    session = BrowserSession()
+    page = InterceptedPage()
+    session.page = page
+    result = run(session.execute_search({
+        "field_selector": "[data-search-field]",
+        "submit_selector": "[data-search-submit]",
+        "form_action": "https://example.test/gsearch",
+        "form_method": "GET",
+        "query_param": "q",
+    }, "taxonomy"))
+
+    assert result["changed"] is True
+    assert page.goto_calls[-1][0] == "https://example.test/gsearch?q=taxonomy"
+
+
 def test_execute_search_clicks_opener_and_rediscovers_mounted_field():
     class MountedSearchPage(SearchPage):
         def __init__(self):
