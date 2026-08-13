@@ -863,34 +863,32 @@ class BrowserSession:
         await field.fill(query)
         submit_selector = control.get("submit_selector")
         submit_error = False
-        if submit_selector:
+        # Keyboard submission is the closest equivalent to a human pressing
+        # Enter and is the most reliable path for SPA forms such as Food52.
+        # Give the page a brief chance to navigate or update before falling
+        # back to an explicit submit-button click.
+        enter_error = False
+        try:
+            await field.press("Enter")
+        except Exception:
+            enter_error = True
+        await self.page.wait_for_timeout(350)
+        probe_url = self.page.url
+        try:
+            probe_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 5000)""")
+        except Exception:
+            probe_text = ""
+        enter_changed = probe_url != before_url or probe_text != before_text
+        if (enter_error or not enter_changed) and submit_selector:
             submit = self.page.locator(submit_selector).first
             if await submit.is_visible() and await submit.is_enabled():
                 try:
                     await submit.click(timeout=10_000)
                 except Exception:
-                    # Consent/ad layers can briefly intercept pointer events
-                    # even though the underlying form is usable. Try the
-                    # keyboard path, then use the GET action fallback below.
+                    # Consent/ad layers can briefly intercept pointer events;
+                    # the canonical GET fallback below remains available.
                     submit_error = True
-                    try:
-                        await field.press("Enter")
-                    except Exception:
-                        pass
             else:
-                try:
-                    await field.press("Enter")
-                except Exception:
-                    submit_error = True
-        elif control.get("submit_mode") == "form":
-            try:
-                await field.press("Enter")
-            except Exception:
-                submit_error = True
-        else:
-            try:
-                await field.press("Enter")
-            except Exception:
                 submit_error = True
         if before_state.get("supported"):
             await self.wait_for_content_settle(
