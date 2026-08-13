@@ -630,7 +630,7 @@ class BrowserSession:
                         }
                     } catch (_) {}
                 }
-                const queryParam = name || searchParam || 'q';
+                const queryParam = searchParam || name || 'q';
                 const isVisible = visible(field);
                 let opener = null;
                 if (!rendered(field)) {
