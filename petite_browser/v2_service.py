@@ -1219,6 +1219,29 @@ class V2SessionService:
                 return simple_price.group(1).strip()
             return value
 
+        def rendered_value(node: dict[str, Any]) -> str:
+            """Return what a person sees before an accessibility fallback.
+
+            Geometry keeps ``label`` for the accessible name. On linked cards
+            that name is often a generated value such as ``Go to
+            /story-slug/`` while the actual headline lives in the element's
+            direct ``text`` field. Treating the label as primary loses the
+            headline and makes image-only card labels look like content.
+            Atomic ``contentText`` remains the most faithful representation
+            for paragraphs and table cells.
+            """
+            return " ".join((
+                node.get("contentText") or node.get("text") or node.get("label") or ""
+            ).split())
+
+        def generated_link_label(node: dict[str, Any], value: str) -> bool:
+            """Whether *value* is a browser-generated link description."""
+            if not node.get("link_id") or node.get("text") or node.get("contentText"):
+                return False
+            return bool(re.fullmatch(
+                r"go to\s+(?:https?://|/)[^\s]+/?", value.strip(), re.IGNORECASE
+            ))
+
         def repeated_template_noise(value: str) -> bool:
             return bool(re.fullmatch(r"(?:from|item|product|slide)", value, re.I))
 
@@ -1268,7 +1291,9 @@ class V2SessionService:
             def visit(current: dict[str, Any]) -> None:
                 if (current.get("sourceTag") or current.get("tag")) == "img":
                     return
-                value = semantic_value(current.get("contentText") or current.get("label") or current.get("text") or "")
+                value = semantic_value(rendered_value(current))
+                if generated_link_label(current, value):
+                    value = ""
                 if (value and not placeholder_text(value)
                         and not re.fullmatch(r"(?:\[|\]|\[\d+(?:[\s,–-]\d+)*\]|\^)", value)
                         and value not in values):
@@ -1341,7 +1366,7 @@ class V2SessionService:
                 nonlocal found
                 if found:
                     return
-                current_value = current.get("contentText") or current.get("label") or current.get("text") or ""
+                current_value = rendered_value(current)
                 if current.get("link_id") and comparable(current_value) == target:
                     found = current["link_id"]
                     return
@@ -1362,7 +1387,11 @@ class V2SessionService:
 
             def visit(current: dict[str, Any]) -> None:
                 tag = current.get("sourceTag") or current.get("tag") or ""
-                value = semantic_value(current.get("contentText") or current.get("label") or current.get("text") or "")
+                if tag == "img":
+                    return
+                value = semantic_value(rendered_value(current))
+                if generated_link_label(current, value):
+                    value = ""
                 if (value and not repeated_template_noise(value) and not re.fullmatch(r"[$£€]\s?\d+(?:[.,]\d+)?(?:\s*[-–]\s*[$£€]?\d+(?:[.,]\d+)?)?", value)
                         and not placeholder_text(value)):
                     priority = 4 if re.fullmatch(r"h[1-6]", tag) else 3 if current.get("link_id") else 2 if tag == "img" else 1

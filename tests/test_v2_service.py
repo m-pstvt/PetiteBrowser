@@ -243,6 +243,57 @@ def test_v2_service_projection_uses_rendered_geometry_and_shortens_text():
     run(service.close_all())
 
 
+def test_v2_repeated_cards_prefer_visible_headline_over_generated_link_label():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.links.update({
+        "l20": "https://example.test/story-one",
+        "l21": "https://example.test/story-two",
+        "l22": "https://example.test/story-three",
+    })
+    session.page.link_labels.update({"l20": "Story one", "l21": "Story two", "l22": "Story three"})
+    cards = []
+    for index, link_id in enumerate(("l20", "l21", "l22")):
+        cards.append({
+            "tag": "article", "sourceTag": "article", "label": "", "text": "",
+            "state": "visible", "rect": [index * 320, 0, 300, 220],
+            "children": [
+                {
+                    "tag": "a", "sourceTag": "a",
+                    "label": f"Go to /story-{index + 1}", "text": "",
+                    "link_id": link_id, "state": "visible", "rect": [index * 320, 0, 300, 120],
+                    "children": [{
+                        "tag": "img", "sourceTag": "img", "label": "Story illustration",
+                        "media_id": f"m{index + 20}", "link_id": link_id,
+                        "state": "visible", "rect": [index * 320, 0, 300, 120], "children": [],
+                    }],
+                },
+                {
+                    "tag": "a", "sourceTag": "a",
+                    "label": f"Go to /story-{index + 1}",
+                    "text": f"Visible headline {index + 1}", "link_id": link_id,
+                    "state": "visible", "rect": [index * 320, 130, 300, 30], "children": [],
+                },
+            ],
+        })
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 640, 300],
+        "repeats": [{"items": 3, "indexes": [0, 1, 2], "core": ["image", "text"], "kind": "content"}],
+        "children": cards,
+    }
+
+    output = service._markdown(session)
+
+    assert "Visible headline 1" in output and "[l20]" in output
+    assert "Visible headline 2" in output and "[l21]" in output
+    assert "Visible headline 3" in output and "[l22]" in output
+    assert "Go to /story-1" not in output
+    assert "Go to /story-2" not in output
+    assert "Go to /story-3" not in output
+    run(service.close_all())
+
+
 def test_v2_projection_places_linked_image_alt_and_media_handle_locally():
     class ImageBrowser(FakeV2Browser):
         async def content_geometry(self, *, viewport_only=False, max_nodes=2000):
