@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 from time import monotonic
 from typing import Any
+from urllib.parse import urlparse
 from .cookie_consent import ACCEPT_COOKIES_SCRIPT
 
 
@@ -579,11 +580,44 @@ class BrowserSession:
                 if (submit) score += .20;
                 const formAction = form ? (form.getAttribute('action') || '') : '';
                 const formMethod = (form?.getAttribute('method') || 'get').toUpperCase();
-                // SPA search dialogs often leave the form action empty, but
-                // the page still contains product/search links which reveal
-                // the canonical route and parameter (e.g. /search?query=).
+                // SPA search dialogs often leave the form action empty. Use
+                // schema.org SearchAction metadata first; Food52, for
+                // example, advertises /search?query={q} even though its
+                // visible form has no action attribute.
                 let searchAction = '';
                 let searchParam = '';
+                const searchTarget = value => {
+                    if (typeof value !== 'string' || !value.includes('{')) return;
+                    try {
+                        const target = new URL(value, location.href);
+                        for (const [key, val] of target.searchParams.entries()) {
+                            const match = val.match(/^\{([^}]+)\}$/);
+                            if (match) {
+                                searchAction = `${target.origin}${target.pathname}`;
+                                searchParam = match[1];
+                                return;
+                            }
+                        }
+                    } catch (_) {}
+                };
+                for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')]) {
+                    try {
+                        const data = JSON.parse(script.textContent || '');
+                        const values = Array.isArray(data) ? data : [data];
+                        const visit = value => {
+                            if (!value || typeof value !== 'object') return;
+                            if (value.potentialAction) {
+                                const actions = Array.isArray(value.potentialAction) ? value.potentialAction : [value.potentialAction];
+                                for (const action of actions) searchTarget(action?.target);
+                            }
+                            for (const child of Object.values(value)) {
+                                if (child && typeof child === 'object') visit(child);
+                            }
+                        };
+                        for (const value of values) visit(value);
+                    } catch (_) {}
+                    if (searchAction) break;
+                }
                 for (const anchor of [...document.querySelectorAll('a[href]')]) {
                     try {
                         const target = new URL(anchor.href, location.href);
@@ -869,15 +903,23 @@ class BrowserSession:
         after_url = self.page.url
         url_changed = after_url != before_url
         changed = url_changed or after_text != before_text
-        has_search_url = bool(control.get("form_action") or control.get("search_action"))
+        search_action = control.get("search_action") or ""
+        has_search_url = bool(control.get("form_action") or search_action)
         try:
             has_search_url = has_search_url or bool(await self.page.evaluate(
                 """() => /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname) || [...new URLSearchParams(location.search).keys()].some(key => /^(?:q|query|search|term|keyword)$/i.test(key))"""
             ))
         except Exception:
             pass
-        if (not url_changed and (has_search_url or submit_error)
-                and (control.get("form_method") or "GET").upper() == "GET"):
+        is_get = (control.get("form_method") or "GET").upper() == "GET"
+        current_is_search = bool(re.search(r"/(?:search|results?|find)(?:/|$)", urlparse(after_url).path, re.I))
+        # Some SPA forms first perform a native GET to the homepage (for
+        # example /?q=pasta), while their canonical SearchAction is /search?query=pasta.
+        # Prefer the advertised search route whenever the submission did not
+        # land on a search path.
+        canonical_search_needed = bool(search_action and not current_is_search)
+        if ((not url_changed or canonical_search_needed or submit_error)
+                and (has_search_url or submit_error) and is_get):
             # Some commerce forms handle Enter through client-side code without
             # navigating. A GET action remains a reliable fallback contract.
             action = control.get("form_action") or control.get("search_action") or before_url
