@@ -594,7 +594,10 @@ class BrowserSession:
                             const match = val.match(/^\{([^}]+)\}$/);
                             if (match) {
                                 searchAction = `${target.origin}${target.pathname}`;
-                                searchParam = match[1];
+                                // The URL key is the request parameter
+                                // (Food52 uses `query`); the placeholder name
+                                // (`q`) is only the schema input variable.
+                                searchParam = key;
                                 return;
                             }
                         }
@@ -623,7 +626,7 @@ class BrowserSession:
                         const target = new URL(anchor.href, location.href);
                         const looksLikeSearchPath = /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(target.pathname);
                         const key = [...target.searchParams.keys()].find(value => /^(?:q|query|search|term|keyword)$/i.test(value));
-                        if (looksLikeSearchPath || key) {
+                        if ((looksLikeSearchPath || key) && !searchAction) {
                             searchAction = `${target.origin}${target.pathname}`;
                             searchParam = key || '';
                             break;
