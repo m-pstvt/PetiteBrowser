@@ -294,6 +294,28 @@ def test_v2_repeated_cards_prefer_visible_headline_over_generated_link_label():
     run(service.close_all())
 
 
+def test_v2_projection_prefers_visible_text_for_ordinary_links():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+    session.page.links["l30"] = "https://example.test/hero"
+    session.page.geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 800, 600],
+        "children": [{
+            "tag": "a", "sourceTag": "a", "label": "Go to /hero",
+            "text": "Visible hero headline", "link_id": "l30",
+            "state": "visible", "rect": [0, 0, 300, 30], "children": [],
+        }],
+    }
+
+    output = service._markdown(session)
+
+    assert "Visible hero headline" in output
+    assert "Go to /hero" not in output
+    assert "[l30]" in output
+    run(service.close_all())
+
+
 def test_v2_projection_places_linked_image_alt_and_media_handle_locally():
     class ImageBrowser(FakeV2Browser):
         async def content_geometry(self, *, viewport_only=False, max_nodes=2000):

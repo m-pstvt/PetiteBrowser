@@ -2294,13 +2294,17 @@ class V2SessionService:
             # those families in place while retaining any unmatched siblings,
             # rather than allowing generic wrapper logic to flatten them.
             if usable_repeats(node):
-                value = semantic_value(node.get("label") or node.get("text") or "")
+                value = semantic_value(rendered_value(node))
+                if generated_link_label(node, value):
+                    value = ""
                 if value:
                     lines.append(f"{'  ' * depth}- {compact(value)}")
                     depth += 1
                 emit_children(node, depth)
                 return
-            value = semantic_value(node.get("label") or node.get("text") or "")
+            value = semantic_value(rendered_value(node))
+            if generated_link_label(node, value):
+                value = ""
             if citation_fragment(value) or re.fullmatch(r"[.,:;|·›]+", value):
                 value = ""
             tag = source_tag
@@ -2380,7 +2384,9 @@ class V2SessionService:
             # as one atomic item so its label and handle are not lost when the
             # wrapper itself is non-semantic.
             if tag == "a" and node.get("children"):
-                direct_anchor = semantic_value(node.get("label") or node.get("text") or "")
+                direct_anchor = semantic_value(rendered_value(node))
+                if generated_link_label(node, direct_anchor):
+                    direct_anchor = ""
                 anchor_values = dedupe_repeat_values([direct_anchor, *local_values(node)])
                 anchor_value = " ".join(anchor_values)
                 if anchor_value:
