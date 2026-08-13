@@ -636,11 +636,10 @@ class BrowserSession:
                 const queryParam = searchParam || name || 'q';
                 const isVisible = visible(field);
                 let opener = null;
-                if (!isVisible) {
-                    // Do not expose a form far below the viewport when the
-                    // human-facing entry point is a separate navigation link
-                    // (Food.com uses this pattern). Hidden dialog fields may
-                    // still be registered when a visible opener controls them.
+                if (!rendered(field)) {
+                    // A genuinely hidden dialog field still needs a visible
+                    // opener. Offscreen-but-rendered forms remain valid qN
+                    // controls and can be restored by execute_search().
                     const id = field.id;
                     if (id) opener = document.querySelector(`[aria-controls="${CSS.escape(id)}"]`);
                     if (!opener) opener = field.closest('details')?.querySelector('summary');
