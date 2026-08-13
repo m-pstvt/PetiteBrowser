@@ -352,7 +352,9 @@ class V2SessionService:
             target_host = urlparse(target).netloc.casefold()
             label = item["label"]
             if (not item["visible"] or item["link_id"] in seen_top or target_host not in {"", current_host}
-                    or len(label) > 40 or len(label.split()) > 5 or utility.fullmatch(label)):
+                    or len(label) > 40 or len(label.split()) > 5
+                    or (utility.fullmatch(label)
+                        and not (label.casefold() == "search" and not session.page.searches))):
                 continue
             seen_top.add(item["link_id"])
             top_navigation.append(item)

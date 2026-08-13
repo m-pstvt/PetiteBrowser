@@ -636,9 +636,11 @@ class BrowserSession:
                 const queryParam = searchParam || name || 'q';
                 const isVisible = visible(field);
                 let opener = null;
-                if (!rendered(field)) {
-                    // A genuinely hidden dialog field still needs a visible
-                    // opener; offscreen-but-rendered fields do not.
+                if (!isVisible) {
+                    // Do not expose a form far below the viewport when the
+                    // human-facing entry point is a separate navigation link
+                    // (Food.com uses this pattern). Hidden dialog fields may
+                    // still be registered when a visible opener controls them.
                     const id = field.id;
                     if (id) opener = document.querySelector(`[aria-controls="${CSS.escape(id)}"]`);
                     if (!opener) opener = field.closest('details')?.querySelector('summary');
@@ -675,7 +677,14 @@ class BrowserSession:
                     const box = element.getBoundingClientRect();
                     const style = getComputedStyle(element);
                     const label = clean(element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || '');
-                    if (!label || !/^(?:search|find(?: stores?| locations?)?|search (?:this )?(?:site|page)|find near me)$/i.test(label)
+                    // An anchor that already navigates to a search/results
+                    // route is a link, not an opener for an editable field.
+                    // Keep it in the normal link/navigation projection.
+                    let navigatesToSearch = false;
+                    if (element.tagName.toLowerCase() === 'a' && element.href) {
+                        try { navigatesToSearch = /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(new URL(element.href, location.href).pathname); } catch (_) {}
+                    }
+                    if (navigatesToSearch || !label || !/^(?:search|find(?: stores?| locations?)?|search (?:this )?(?:site|page)|find near me)$/i.test(label)
                         || /newsletter|subscribe|filter|sort/i.test(label)
                         || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
                         || box.width <= 0 || box.height <= 0 || box.bottom <= 0 || box.top >= innerHeight
