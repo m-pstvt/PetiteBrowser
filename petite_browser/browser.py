@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 from time import monotonic
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from .cookie_consent import ACCEPT_COOKIES_SCRIPT
 
 
@@ -663,6 +663,7 @@ class BrowserSession:
                     search_action: searchAction,
                     form_method: formMethod,
                     query_param: queryParam,
+                    field_name: name,
                     confidence: Math.min(1, Math.round(score * 100) / 100),
                     visible: isVisible,
                     readonly: !!field.readOnly,
@@ -921,22 +922,35 @@ class BrowserSession:
         except Exception:
             pass
         is_get = (control.get("form_method") or "GET").upper() == "GET"
-        current_is_search = bool(re.search(r"/(?:search|results?|find)(?:/|$)", urlparse(after_url).path, re.I))
+        after_location = urlparse(after_url)
+        current_is_search = bool(re.search(r"/(?:search|results?|find)(?:/|$)", after_location.path, re.I))
+        path_query_search = bool(
+            not control.get("field_name")
+            and re.search(r"/(?:search|results?)/?$", control.get("form_action") or "", re.I)
+        )
         # Some SPA forms first perform a native GET to the homepage (for
         # example /?q=pasta), while their canonical SearchAction is /search?query=pasta.
-        # Prefer the advertised search route whenever the submission did not
-        # land on a search path.
-        canonical_search_needed = bool(search_action and not current_is_search)
+        # Food.com uses a nameless input and encodes the query as /search/<term>.
+        canonical_search_needed = bool(search_action and not current_is_search) or (
+            path_query_search and current_is_search and not after_location.query
+            and bool(re.search(r"/(?:search|results?)/?$", after_location.path, re.I))
+        )
         if ((not url_changed or canonical_search_needed or submit_error)
                 and (has_search_url or submit_error) and is_get):
             # Some commerce forms handle Enter through client-side code without
             # navigating. A GET action remains a reliable fallback contract.
             action = control.get("form_action") or control.get("search_action") or before_url
             parameter = control.get("query_param") or "q"
-            fallback_url = await self.page.evaluate(
-                """({action, parameter, query}) => { const target = new URL(action || location.href, location.href); target.searchParams.set(parameter, query); return target.href; }""",
-                {"action": action, "parameter": parameter, "query": query},
-            )
+            if path_query_search:
+                fallback_url = await self.page.evaluate(
+                    """({action, query}) => { const target = new URL(action || location.href, location.href); target.pathname = target.pathname.replace(/\/+$/, '') + '/' + encodeURIComponent(query); target.search = ''; target.hash = ''; return target.href; }""",
+                    {"action": action, "query": query},
+                )
+            else:
+                fallback_url = await self.page.evaluate(
+                    """({action, parameter, query}) => { const target = new URL(action || location.href, location.href); target.searchParams.set(parameter, query); return target.href; }""",
+                    {"action": action, "parameter": parameter, "query": query},
+                )
             if fallback_url:
                 if fallback_url != before_url:
                     await self.navigate(fallback_url)
