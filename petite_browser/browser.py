@@ -572,12 +572,21 @@ class BrowserSession:
                 if (form?.getAttribute('role') === 'search' || field.closest('[role="search"]')) score += .35;
                 if (/search|find|query/i.test(action)) score += .25;
                 if (/search|find/i.test(`${label} ${placeholder} ${formText}`)) score += .25;
+                // Search result pages often use a nameless text input and a
+                // nested icon link as the submit control (Forbes). The route
+                // and field label together are strong evidence of a real
+                // editable search form.
+                if (/search|results?|find/i.test(action)
+                    && /search|find/i.test(`${label} ${placeholder} ${formText}`)) score += .20;
                 if (/^(q|query|search|term|keyword)$/i.test(name)) score += .20;
+                if (/(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname)
+                    && (/^(q|query|search|term|keyword)$/i.test(name) || /search|find/i.test(`${label} ${placeholder}`))) score += .50;
                 if (/email|tel|phone|date|number|password/i.test(type)) return;
                 const buttons = form ? [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')] : [];
                 const buttonLabel = button => clean(button.innerText || button.value || button.getAttribute('aria-label') || button.getAttribute('title') || '');
-                const submit = buttons.find(button => /search|find|go/i.test(buttonLabel(button)));
+                const submit = buttons.find(button => /search|find|go|submit/i.test(buttonLabel(button)));
                 if (submit) score += .20;
+                if (/search|results?|find/i.test(action) && (submit || /^(q|query|search|term|keyword)$/i.test(name))) score += .25;
                 const formAction = form ? (form.getAttribute('action') || '') : '';
                 const formMethod = (form?.getAttribute('method') || 'get').toUpperCase();
                 // SPA search dialogs often leave the form action empty. Use
@@ -645,7 +654,8 @@ class BrowserSession:
                     if (!opener) opener = field.closest('details')?.querySelector('summary');
                     if (!opener || !visible(opener)) return;
                 }
-                if (score < .65) return;
+                const searchForm = Boolean(form && /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(action));
+                if (score < .65 && !searchForm) return;
                 const key = `pb-search-${index}`;
                 field.setAttribute('data-petite-browser-search-field', key);
                 if (form) form.setAttribute('data-petite-browser-search-form', key);
@@ -669,6 +679,34 @@ class BrowserSession:
                     readonly: !!field.readOnly,
                 });
             });
+            // During hydration some search pages temporarily detach the
+            // input from its form, so the normal scoring pass cannot see an
+            // action or submit button. A text input on a /search route is
+            // still a useful qN control; register it directly.
+            if (!candidates.some(candidate => candidate.field_selector) && /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname)) {
+                const fallback = fields.find(field => {
+                    const type = (field.getAttribute('type') || field.tagName.toLowerCase()).toLowerCase();
+                    return ['search', 'text', 'textarea'].includes(type) && rendered(field);
+                }) || [...document.querySelectorAll('input[name="query"], input[placeholder*="search" i], input[placeholder*="find" i]')].find(rendered);
+                if (fallback) {
+                    const key = 'pb-search-fallback';
+                    const form = fallback.closest('form');
+                    fallback.setAttribute('data-petite-browser-search-field', key);
+                    if (form) form.setAttribute('data-petite-browser-search-form', key);
+                    candidates.push({
+                        label: clean(fallback.getAttribute('aria-label') || fallback.placeholder || 'Site search'),
+                        field_selector: `[data-petite-browser-search-field="${key}"]`,
+                        submit_selector: '', opener_selector: '',
+                        form_selector: form ? `[data-petite-browser-search-form="${key}"]` : '',
+                        submit_mode: form ? 'form' : 'enter',
+                        form_action: form?.getAttribute('action') || `${location.origin}${location.pathname}`,
+                        search_action: `${location.origin}${location.pathname}`,
+                        form_method: (form?.getAttribute('method') || 'GET').toUpperCase(),
+                        query_param: fallback.getAttribute('name') || 'q',
+                        confidence: .75, visible: visible(fallback), readonly: !!fallback.readOnly,
+                    });
+                }
+            }
             // Some sites mount the actual input only after a search icon or
             // button is clicked. Register the visible opener so the API can
             // click it before rediscovering the field.
@@ -708,6 +746,30 @@ class BrowserSession:
                     };
                 }).filter(Boolean);
                 candidates.push(...openerCandidates.slice(0, 3));
+            }
+            if (!candidates.some(candidate => candidate.field_selector) && /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(location.pathname)) {
+                const fallback = fields.find(field => {
+                    const type = (field.getAttribute('type') || field.tagName.toLowerCase()).toLowerCase();
+                    return ['search', 'text', 'textarea'].includes(type) && rendered(field);
+                }) || [...document.querySelectorAll('input[name="query"], input[placeholder*="search" i], input[placeholder*="find" i]')].find(rendered);
+                if (fallback) {
+                    const key = 'pb-search-fallback';
+                    const form = fallback.closest('form');
+                    fallback.setAttribute('data-petite-browser-search-field', key);
+                    if (form) form.setAttribute('data-petite-browser-search-form', key);
+                    candidates.push({
+                        label: clean(fallback.getAttribute('aria-label') || fallback.placeholder || 'Site search'),
+                        field_selector: `[data-petite-browser-search-field="${key}"]`,
+                        submit_selector: '', opener_selector: '',
+                        form_selector: form ? `[data-petite-browser-search-form="${key}"]` : '',
+                        submit_mode: form ? 'form' : 'enter',
+                        form_action: form?.getAttribute('action') || `${location.origin}${location.pathname}`,
+                        search_action: `${location.origin}${location.pathname}`,
+                        form_method: (form?.getAttribute('method') || 'GET').toUpperCase(),
+                        query_param: fallback.getAttribute('name') || 'q',
+                        confidence: .75, visible: visible(fallback), readonly: !!fallback.readOnly,
+                    });
+                }
             }
             candidates.sort((left, right) => right.confidence - left.confidence || Number(right.visible) - Number(left.visible));
             const result = [];
