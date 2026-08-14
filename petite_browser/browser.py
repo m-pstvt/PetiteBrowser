@@ -275,8 +275,14 @@ class BrowserSession:
         max_steps = max(1, min(max_steps, 20))
         wait_ms = max(25, min(wait_ms, 500))
         state_script = r"""() => {
-            const root = document.querySelector('[role="main"]') || document.querySelector('main')
-                || document.querySelector('article') || document.body;
+            const largest = elements => [...elements].sort((left, right) => {
+                const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
+                return (b.width * b.height) - (a.width * a.height);
+            })[0] || null;
+            const primary = largest(document.querySelectorAll('[role="main"]'))
+                || largest(document.querySelectorAll('main'));
+            const articles = document.querySelectorAll('article');
+            const root = primary || (articles.length === 1 ? articles[0] : document.body);
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const marker = element => {
                 const named = clean(element.getAttribute?.('alt') || element.getAttribute?.('aria-label') || '');
@@ -1351,8 +1357,14 @@ class BrowserSession:
             // When a page declares its primary content, use it as the map
             // root. Prefer an explicit page-level role=main: some sites put
             // nested <main> elements inside scoreboards/widgets.
-            const root = document.querySelector('[role="main"]') || document.querySelector('main')
-                || document.querySelector('article') || document.body;
+            const largest = elements => [...elements].sort((left, right) => {
+                const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
+                return (b.width * b.height) - (a.width * a.height);
+            })[0] || null;
+            const primary = largest(document.querySelectorAll('[role="main"]'))
+                || largest(document.querySelectorAll('main'));
+            const articles = document.querySelectorAll('article');
+            const root = primary || (articles.length === 1 ? articles[0] : document.body);
             let tree = walk(root);
             if (!tree && root !== document.body) {
                 visited = 0;

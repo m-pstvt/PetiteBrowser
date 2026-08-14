@@ -2403,6 +2403,11 @@ class V2SessionService:
                     if shown or suffix:
                         lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
                     return
+                # Some news cards wrap the heading/summary in an empty anchor
+                # whose accessible name is generated elsewhere. Do not let the
+                # wrapper's bare link handle swallow its visible descendants.
+                emit_children(node, depth)
+                return
             structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
             heading_child = next((child for child in node.get("children", []) if (child.get("sourceTag") or child.get("tag", "")).startswith("h") and local_values(child)), None)
             if not structural and not value and heading_child is not None:
