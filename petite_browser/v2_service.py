@@ -2400,12 +2400,16 @@ class V2SessionService:
                     known = comparable(session.page.link_labels.get(link, "")) if link else ""
                     shown = "" if introduced and comparable(anchor_value) == known else compact(anchor_value)
                     suffix = link_suffix(link)
-                    if shown or suffix:
+                    if shown:
                         lines.append(f"{'  ' * depth}- {shown}{suffix}".rstrip())
-                    return
-                # Some news cards wrap the heading/summary in an empty anchor
-                # whose accessible name is generated elsewhere. Do not let the
-                # wrapper's bare link handle swallow its visible descendants.
+                        return
+                    if not node.get("children"):
+                        if suffix:
+                            lines.append(f"{'  ' * depth}- {suffix}".rstrip())
+                        return
+                # Some news cards wrap the heading/summary in an anchor whose
+                # accessible name is already known (or generated elsewhere).
+                # Do not let that wrapper's bare handle swallow descendants.
                 emit_children(node, depth)
                 return
             structural = tag in {"main", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "li"}
