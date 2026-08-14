@@ -275,7 +275,7 @@ class BrowserSession:
         max_steps = max(1, min(max_steps, 20))
         wait_ms = max(25, min(wait_ms, 500))
         state_script = r"""() => {
-            const root = document.querySelector('main') || document.querySelector('[role="main"]')
+            const root = document.querySelector('[role="main"]') || document.querySelector('main')
                 || document.querySelector('article') || document.body;
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const marker = element => {
@@ -1349,8 +1349,9 @@ class BrowserSession:
                 if (node.repeats.length) node.repeat = node.repeats[0];
             };
             // When a page declares its primary content, use it as the map
-            // root. Many commerce headers are div-based rather than nav tags.
-            const root = document.querySelector('main') || document.querySelector('[role="main"]')
+            // root. Prefer an explicit page-level role=main: some sites put
+            // nested <main> elements inside scoreboards/widgets.
+            const root = document.querySelector('[role="main"]') || document.querySelector('main')
                 || document.querySelector('article') || document.body;
             let tree = walk(root);
             if (!tree && root !== document.body) {
