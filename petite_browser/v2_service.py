@@ -1121,6 +1121,11 @@ class V2SessionService:
             return await session.browser.rendered_html(), "text/html"
         raise ValueError("format must be md or html")
 
+    async def screenshot(self, session_id: str, page_id: str) -> bytes:
+        """Capture the current browser viewport for visual benchmarking."""
+        session = await self.get(session_id, page_id)
+        return await session.browser.screenshot()
+
     async def patterns(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
         """Return approximate repeated subtree patterns discovered in geometry."""
         session = await self.get(session_id, page_id)

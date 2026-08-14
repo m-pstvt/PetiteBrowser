@@ -115,6 +115,17 @@ def create_app() -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=422, detail="[error:INVALID_SOURCE_FORMAT]") from error
 
+    @app.get("/v2/pages/{page_id}/screenshot")
+    async def v2_screenshot(page_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            image = await request.app.state.v2_session_service.screenshot(x_session_id, page_id)
+            return Response(content=image, media_type="image/png", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
     @app.get("/v2/pages/{page_id}/hierarchy", response_class=PlainTextResponse)
     async def v2_hierarchy(page_id: str, request: Request, viewport_only: bool = False, max_nodes: int = 2000, x_session_id: str = Header(alias="X-Session-Id")):
         try:
