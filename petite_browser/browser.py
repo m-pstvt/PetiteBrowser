@@ -106,6 +106,71 @@ class BrowserSession:
             return {"supported": False, "signature": "", "ready": True, "loading": False}
         return data
 
+    async def accessibility_tree(
+        self, *, max_nodes: int = 2000, include_ignored: bool = False
+    ) -> dict[str, Any]:
+        """Return Chromium's accessibility tree for the current page.
+
+        AXTree is deliberately exposed as an enrichment/diagnostic signal. It
+        describes what Chromium exposes to assistive technology (roles, names,
+        states and DOM node IDs); it is not a pixel-visibility map. The DOM
+        geometry collector remains the source of truth for viewport position.
+        """
+        if self.page is None or self.context is None:
+            raise RuntimeError("browser session is not open")
+        max_nodes = max(100, min(int(max_nodes), 10_000))
+        client = await self.context.new_cdp_session(self.page)
+        try:
+            payload = await client.send(
+                "Accessibility.getFullAXTree", {"depth": -1}
+            )
+        finally:
+            try:
+                await client.detach()
+            except Exception:
+                pass
+
+        raw_nodes = (payload or {}).get("nodes", []) if isinstance(payload, dict) else []
+        raw_nodes = raw_nodes[:max_nodes]
+        node_ids = {str(node.get("nodeId")) for node in raw_nodes if node.get("nodeId") is not None}
+
+        def field_value(value: Any) -> Any:
+            return value.get("value") if isinstance(value, dict) else value
+
+        normalized: dict[str, dict[str, Any]] = {}
+        for raw in raw_nodes:
+            node_id = str(raw.get("nodeId", ""))
+            if not node_id:
+                continue
+            properties: dict[str, Any] = {}
+            for prop in raw.get("properties") or []:
+                if isinstance(prop, dict) and prop.get("name"):
+                    properties[str(prop["name"])] = field_value(prop.get("value"))
+            normalized[node_id] = {
+                "id": node_id,
+                "parent_id": str(raw["parentId"]) if raw.get("parentId") is not None else "",
+                "role": str(field_value(raw.get("role")) or ""),
+                "name": str(field_value(raw.get("name")) or ""),
+                "value": str(field_value(raw.get("value")) or ""),
+                "description": str(field_value(raw.get("description")) or ""),
+                "ignored": bool(raw.get("ignored", False)),
+                "backend_dom_node_id": raw.get("backendDOMNodeId"),
+                "properties": properties,
+                "children": [str(child) for child in raw.get("childIds") or [] if str(child) in node_ids],
+            }
+
+        roots = [node_id for node_id, node in normalized.items() if not node["parent_id"] or node["parent_id"] not in normalized]
+        if not roots and normalized:
+            roots = [next(iter(normalized))]
+        return {
+            "supported": True,
+            "nodes": list(normalized.values()),
+            "roots": roots,
+            "ignored_count": sum(1 for node in normalized.values() if node["ignored"]),
+            "count": len(normalized),
+            "include_ignored": bool(include_ignored),
+        }
+
     async def wait_for_content_settle(
         self,
         *,

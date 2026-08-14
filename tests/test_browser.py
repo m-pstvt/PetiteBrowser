@@ -326,3 +326,56 @@ def test_wait_for_content_settle_waits_for_stable_semantic_signature():
     assert result["timed_out"] is False
     assert result["signature"] == "new"
     assert page.waits == 3
+
+
+def test_accessibility_tree_normalizes_chromium_ax_nodes():
+    class Cdp:
+        detached = False
+
+        async def send(self, method, params):
+            assert method == "Accessibility.getFullAXTree"
+            assert params == {"depth": -1}
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"type": "role", "value": "RootWebArea"},
+                        "name": {"type": "computedString", "value": "Example"},
+                        "childIds": ["2"],
+                        "ignored": False,
+                    },
+                    {
+                        "nodeId": "2",
+                        "parentId": "1",
+                        "role": {"type": "role", "value": "heading"},
+                        "name": {"type": "computedString", "value": "Hello"},
+                        "properties": [{"name": "focusable", "value": {"type": "boolean", "value": True}}],
+                        "ignored": False,
+                        "backendDOMNodeId": 17,
+                    },
+                ]
+            }
+
+        async def detach(self):
+            self.detached = True
+
+    class Context:
+        def __init__(self):
+            self.cdp = Cdp()
+
+        async def new_cdp_session(self, page):
+            return self.cdp
+
+    session = BrowserSession()
+    session.page = object()
+    session.context = Context()
+
+    tree = run(session.accessibility_tree(max_nodes=100))
+
+    assert tree["supported"] is True
+    assert tree["roots"] == ["1"]
+    assert tree["count"] == 2
+    assert tree["nodes"][1]["role"] == "heading"
+    assert tree["nodes"][1]["backend_dom_node_id"] == 17
+    assert tree["nodes"][1]["properties"]["focusable"] is True
+    assert session.context.cdp.detached is True

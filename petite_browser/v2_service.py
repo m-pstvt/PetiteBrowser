@@ -1101,6 +1101,81 @@ class V2SessionService:
         lines.extend(self._hierarchy_lines(tree))
         return "\n".join(lines) + "\n"
 
+    async def axtree(
+        self,
+        session_id: str,
+        page_id: str,
+        *,
+        max_nodes: int = 2000,
+        include_ignored: bool = False,
+    ) -> str:
+        """Return Chromium's accessibility tree as a compact diagnostic map.
+
+        AXTree roles and names enrich DOM geometry; they do not replace the
+        geometry map because accessibility exposure is not equivalent to pixel
+        visibility.
+        """
+        session = await self.get(session_id, page_id)
+        tree = await session.browser.accessibility_tree(
+            max_nodes=max_nodes, include_ignored=include_ignored
+        )
+        nodes = {
+            str(node.get("id")): node
+            for node in tree.get("nodes", [])
+            if node.get("id")
+        }
+        visited: set[str] = set()
+        lines: list[str] = []
+
+        def value_text(node: dict[str, Any]) -> str:
+            for key in ("name", "value", "description"):
+                value = " ".join(str(node.get(key) or "").split())
+                if value:
+                    return value
+            return ""
+
+        def walk(node_id: str, depth: int) -> None:
+            if node_id in visited:
+                return
+            node = nodes.get(node_id)
+            if not node:
+                return
+            visited.add(node_id)
+            children = [
+                str(child_id) for child_id in node.get("children", [])
+                if str(child_id) in nodes
+            ]
+            if node.get("ignored") and not include_ignored:
+                for child_id in children:
+                    walk(child_id, depth)
+                return
+            role = " ".join(str(node.get("role") or "node").split())
+            label = value_text(node)
+            properties = node.get("properties") or {}
+            states = []
+            for key in ("expanded", "selected", "checked", "disabled", "focusable"):
+                if key in properties and properties[key] not in (None, ""):
+                    states.append(f"{key}:{str(properties[key]).lower()}")
+            suffix = f" [{' '.join(states)}]" if states else ""
+            line = f"{'  ' * depth}- {chr(96)}{role}{chr(96)}{suffix}"
+            if label:
+                line += f" {label[:240]}"
+            lines.append(line)
+            for child_id in children:
+                walk(child_id, depth + 1)
+
+        roots = [str(root) for root in tree.get("roots", [])]
+        for root_id in roots:
+            walk(root_id, 0)
+        if not lines:
+            lines.append("- (no exposed accessibility nodes)")
+        scope = "including ignored" if include_ignored else "exposed"
+        lines.insert(0, f"[AXTree: {scope}; nodes:{tree.get('count', 0)}; ignored:{tree.get('ignored_count', 0)}; semantic exposure, not geometry]")
+        lines.insert(0, f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]")
+        lines.insert(0, f"# {session.page.title} — accessibility tree")
+        lines.insert(1, "")
+        return "\n".join(lines) + "\n"
+
     async def geometry(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
         """Return the experimental content-only visual map for a page."""
         session = await self.get(session_id, page_id)

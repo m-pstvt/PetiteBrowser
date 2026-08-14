@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, ax/axtree, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, diagnostic_format: str | None = None) -> None:
@@ -121,6 +121,17 @@ async def browse(url: str, server: str, diagnostic_format: str | None = None) ->
             except RuntimeError as error:
                 print(error, flush=True)
             return
+        if selection in {"ax", "axtree"}:
+            print("Reading AXTree through the API…", flush=True)
+            try:
+                output, headers = await asyncio.to_thread(
+                    _get,
+                    f"{prefix}/pages/{page_id}/axtree?max_nodes=2000",
+                    headers={"X-Session-Id": session_id},
+                )
+            except RuntimeError as error:
+                print(error)
+            continue
         site_search = re.fullmatch(r"(q\d+)\s+(.+)", raw_selection, re.IGNORECASE)
         if site_search:
             search_id, query = site_search.groups()
@@ -186,7 +197,7 @@ async def browse(url: str, server: str, diagnostic_format: str | None = None) ->
             continue
         if not (re.fullmatch(r"[lbnx tmf]\d+".replace(" ", ""), selection)
                 or re.fullmatch(r"x\d+\((?:all|\d+,\d+)\)", selection)):
-            print("Enter lN, nN, iN [iN…], bN, qN query, tN, xN, xN(index,count), xN(all), scroll, r IDs, s words, fm, fh, or q.", flush=True)
+            print("Enter lN, nN, iN [iN…], bN, ax/axtree, qN query, tN, xN, xN(index,count), xN(all), scroll, r IDs, s words, fm, fh, or q.", flush=True)
             continue
         kind = selection[0]
         action = {"l": "Following", "n": "Opening", "b": "Expanding", "x": "Fetching", "t": "Reading", "m": "Inspecting", "f": "Describing"}[kind]

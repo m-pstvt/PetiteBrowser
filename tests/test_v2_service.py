@@ -65,6 +65,20 @@ class FakeV2Browser:
     async def visible_media(self):
         return [{"type": "img", "alt": "Cover", "source": "https://example.test/cover.jpg", "width": 100, "height": 100}]
 
+    async def accessibility_tree(self, *, max_nodes=2000, include_ignored=False):
+        return {
+            "supported": True,
+            "count": 4,
+            "ignored_count": 1,
+            "roots": ["r1"],
+            "nodes": [
+                {"id": "r1", "parent_id": "", "role": "RootWebArea", "name": "Products", "value": "", "description": "", "ignored": False, "properties": {}, "children": ["m1"]},
+                {"id": "m1", "parent_id": "r1", "role": "main", "name": "", "value": "", "description": "", "ignored": False, "properties": {}, "children": ["h1", "i1"]},
+                {"id": "h1", "parent_id": "m1", "role": "heading", "name": "Featured products", "value": "", "description": "", "ignored": False, "properties": {"level": 1}, "children": []},
+                {"id": "i1", "parent_id": "m1", "role": "ignored", "name": "", "value": "", "description": "", "ignored": True, "properties": {}, "children": []},
+            ],
+        }
+
     async def diagnostic_markdown(self):
         return "# Full diagnostic\n"
 
@@ -190,6 +204,21 @@ def test_v2_service_hierarchy_preserves_nested_dom_nodes():
     assert "  - `article`" in output
     assert "    - `span`" in output
     assert "£39" in output
+    run(service.close_all())
+
+
+def test_v2_service_axtree_reports_roles_names_and_ignored_count():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    output = run(service.axtree(session.id, session.page.id))
+
+    assert "accessibility tree" in output
+    assert "[AXTree: exposed; nodes:4; ignored:1;" in output
+    assert f"- {chr(96)}RootWebArea{chr(96)} Products" in output
+    assert f"  - {chr(96)}main{chr(96)}" in output
+    assert f"    - {chr(96)}heading{chr(96)} Featured products" in output
+    assert f"- {chr(96)}ignored{chr(96)}" not in output
     run(service.close_all())
 
 
