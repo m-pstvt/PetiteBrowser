@@ -340,10 +340,15 @@ class BrowserSession:
         max_steps = max(1, min(max_steps, 20))
         wait_ms = max(25, min(wait_ms, 500))
         state_script = r"""() => {
-            const largest = elements => [...elements].sort((left, right) => {
-                const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
-                return (b.width * b.height) - (a.width * a.height);
-            })[0] || null;
+            const largest = elements => [...elements]
+                .filter(element => {
+                    const box = element.getBoundingClientRect();
+                    return box.width > 0 && box.height > 0;
+                })
+                .sort((left, right) => {
+                    const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
+                    return (b.width * b.height) - (a.width * a.height);
+                })[0] || null;
             const primary = largest(document.querySelectorAll('[role="main"]'))
                 || largest(document.querySelectorAll('main'));
             const articles = document.querySelectorAll('article');
@@ -366,8 +371,7 @@ class BrowserSession:
                 const style = getComputedStyle(element);
                 return style.display !== 'none' && style.visibility !== 'hidden' && (box.width || box.height);
             });
-            const primary = document.querySelector('main, [role="main"], article');
-            const contentReady = Boolean(primary && clean(primary.innerText).length > 20);
+            const contentReady = Boolean(root && clean(root.innerText).length > 20);
             const signature = [clean(root.innerText).length, root.querySelectorAll('a[href]').length,
                 root.querySelectorAll('img[src], img[srcset]').length].join(':');
             return {
@@ -1422,10 +1426,15 @@ class BrowserSession:
             // When a page declares its primary content, use it as the map
             // root. Prefer an explicit page-level role=main: some sites put
             // nested <main> elements inside scoreboards/widgets.
-            const largest = elements => [...elements].sort((left, right) => {
-                const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
-                return (b.width * b.height) - (a.width * a.height);
-            })[0] || null;
+            const largest = elements => [...elements]
+                .filter(element => {
+                    const box = element.getBoundingClientRect();
+                    return box.width > 0 && box.height > 0;
+                })
+                .sort((left, right) => {
+                    const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
+                    return (b.width * b.height) - (a.width * a.height);
+                })[0] || null;
             const primary = largest(document.querySelectorAll('[role="main"]'))
                 || largest(document.querySelectorAll('main'));
             const articles = document.querySelectorAll('article');
