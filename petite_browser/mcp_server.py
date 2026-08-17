@@ -10,6 +10,7 @@ Run locally over stdio:
 from __future__ import annotations
 
 import argparse
+import re
 import warnings
 from typing import Any
 
@@ -72,145 +73,159 @@ def _server(api: PetiteAPI) -> FastMCP:
             "actions without user confirmation."
         ),
     )
+    # MCP clients often retain a stale page_id after navigation. Keep the
+    # latest page per session so small models can omit it safely; an explicitly
+    # supplied stale ID is also corrected to the current page.
+    current_pages: dict[str, str] = {}
+    page_pattern = re.compile(r"\[page:([^\]\s]+)\]")
+
+    def current_page(session_id: str, page_id: str) -> str:
+        return current_pages.get(session_id) or page_id.strip()
+
+    def remember_page(session_id: str, output: str) -> None:
+        pages = page_pattern.findall(output or "")
+        if pages:
+            current_pages[session_id] = pages[-1]
+
+    async def page_request(
+        method: str,
+        path: str,
+        *,
+        session_id: str,
+        page_id: str,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+    ) -> str:
+        active = current_page(session_id, page_id)
+        if not active:
+            return "[error:PAGE_ID_REQUIRED] Open a page first."
+        result = await api.request(
+            method, path.format(page_id=active), session_id=session_id,
+            params=params, json=json,
+        )
+        remember_page(session_id, result)
+        return result
 
     @server.tool()
     async def open_page(url: str, width: int = 1440, height: int = 1800) -> str:
         """Open an HTTP(S) page and return its compact Markdown view."""
         if not url.startswith(("http://", "https://")):
             return "[error:INVALID_URL] URL must start with http:// or https://"
-        return await api.create(url, width, height)
+        result = await api.create(url, width, height)
+        sessions = re.findall(r"\[session:([^\]\s]+)\]", result)
+        pages = page_pattern.findall(result)
+        if sessions and pages:
+            current_pages[sessions[-1]] = pages[-1]
+        return result
 
     @server.tool()
-    async def get_page(session_id: str, page_id: str) -> str:
-        """Return the current compact Markdown view for a page."""
-        return await api.request("GET", f"/v2/pages/{page_id}", session_id=session_id)
+    async def get_page(session_id: str, page_id: str = "") -> str:
+        """Return the current compact Markdown view; page_id may be omitted."""
+        return await page_request("GET", "/v2/pages/{page_id}", session_id=session_id, page_id=page_id)
 
     @server.tool()
-    async def follow_link(session_id: str, page_id: str, link_id: str) -> str:
-        """Follow a link handle such as l31 and return the resulting page."""
-        return await api.request(
-            "POST",
-            f"/v2/pages/{page_id}/links/{link_id}/follow",
-            session_id=session_id,
-        )
+    async def follow_link(session_id: str, link_id: str, page_id: str = "") -> str:
+        """Follow a link handle; page_id is optional and the latest page is used."""
+        return await page_request("POST", f"/v2/pages/{{page_id}}/links/{link_id}/follow", session_id=session_id, page_id=page_id)
 
     @server.tool()
-    async def expand_control(session_id: str, page_id: str, control_id: str) -> str:
-        """Expand a disclosure/control handle such as b4."""
-        return await api.request(
-            "POST",
-            f"/v2/pages/{page_id}/controls/{control_id}/expand",
-            session_id=session_id,
-        )
+    async def expand_control(session_id: str, control_id: str, page_id: str = "") -> str:
+        """Expand a disclosure/control; page_id is optional."""
+        return await page_request("POST", f"/v2/pages/{{page_id}}/controls/{control_id}/expand", session_id=session_id, page_id=page_id)
 
     @server.tool()
-    async def resolve_handles(session_id: str, page_id: str, handle_ids: list[str]) -> str:
+    async def resolve_handles(session_id: str, handle_ids: list[str], page_id: str = "") -> str:
         """Resolve deferred handles, including xN ranges and scroll."""
         if not handle_ids or len(handle_ids) > 20:
             return "[error:INVALID_RESOLVE_REQUEST] Supply 1–20 handles."
-        return await api.request(
-            "POST",
-            f"/v2/pages/{page_id}/resolve",
-            session_id=session_id,
-            json={"ids": handle_ids},
+        return await page_request(
+            "POST", "/v2/pages/{page_id}/resolve", session_id=session_id,
+            page_id=page_id, json={"ids": handle_ids},
         )
 
     @server.tool()
-    async def get_items(session_id: str, page_id: str, item_ids: list[str]) -> str:
-        """Retrieve one or more repeating-block items such as i13 or i14."""
+    async def get_items(session_id: str, item_ids: list[str], page_id: str = "") -> str:
+        """Retrieve repeating-block items; page_id is optional."""
         if not item_ids or len(item_ids) > 20:
             return "[error:INVALID_ITEM_REQUEST] Supply 1–20 item handles."
-        return await api.request(
-            "POST",
-            f"/v2/pages/{page_id}/items",
-            session_id=session_id,
-            json={"ids": item_ids},
+        return await page_request(
+            "POST", "/v2/pages/{page_id}/items", session_id=session_id,
+            page_id=page_id, json={"ids": item_ids},
         )
 
     @server.tool()
     async def get_text(
         session_id: str,
-        page_id: str,
         text_id: str,
         start_word: int = 0,
         word_count: int = 100,
+        page_id: str = "",
     ) -> str:
         """Retrieve a word range from a shortened text handle such as t1."""
         if start_word < 0 or word_count < 1 or word_count > 1000:
             return "[error:INVALID_TEXT_RANGE] Use a non-negative start and 1–1000 words."
-        return await api.request(
-            "GET",
-            f"/v2/pages/{page_id}/text/{text_id}",
-            session_id=session_id,
-            params={"start_word": start_word, "word_count": word_count},
+        return await page_request(
+            "GET", f"/v2/pages/{{page_id}}/text/{text_id}", session_id=session_id,
+            page_id=page_id, params={"start_word": start_word, "word_count": word_count},
         )
 
     @server.tool()
-    async def search_page(session_id: str, page_id: str, query: str) -> str:
+    async def search_page(session_id: str, query: str, page_id: str = "") -> str:
         """Search visible and deferred page content, links, and media metadata."""
         if not query.strip():
             return "[error:INVALID_SEARCH_QUERY] Query must not be empty."
-        return await api.request(
-            "GET",
-            f"/v2/pages/{page_id}/search",
-            session_id=session_id,
-            params={"query": query},
+        return await page_request(
+            "GET", "/v2/pages/{page_id}/search", session_id=session_id,
+            page_id=page_id, params={"query": query},
         )
 
     @server.tool()
     async def site_search(
         session_id: str,
-        page_id: str,
         search_id: str,
         query: str,
+        page_id: str = "",
     ) -> str:
         """Use a page's site-search handle such as q1."""
         if not query.strip():
             return "[error:INVALID_SEARCH_QUERY] Query must not be empty."
-        return await api.request(
-            "POST",
-            f"/v2/pages/{page_id}/search/{search_id}",
-            session_id=session_id,
-            json={"query": query},
+        return await page_request(
+            "POST", f"/v2/pages/{{page_id}}/search/{search_id}", session_id=session_id,
+            page_id=page_id, json={"query": query},
         )
 
     @server.tool()
-    async def get_media(session_id: str, page_id: str, media_id: str) -> str:
-        """Retrieve metadata and the full URL for a media handle such as m1."""
-        return await api.request(
-            "GET",
-            f"/v2/pages/{page_id}/media/{media_id}",
-            session_id=session_id,
+    async def get_media(session_id: str, media_id: str, page_id: str = "") -> str:
+        """Retrieve media metadata; page_id is optional."""
+        return await page_request(
+            "GET", f"/v2/pages/{{page_id}}/media/{media_id}", session_id=session_id, page_id=page_id,
         )
 
     @server.tool()
-    async def get_navigation(session_id: str, page_id: str, navigation_id: str) -> str:
-        """Expand a navigation handle such as n1 into its route list."""
-        return await api.request(
-            "GET",
-            f"/v2/pages/{page_id}/navigation/{navigation_id}",
-            session_id=session_id,
+    async def get_navigation(session_id: str, navigation_id: str, page_id: str = "") -> str:
+        """Expand navigation; page_id is optional."""
+        return await page_request(
+            "GET", f"/v2/pages/{{page_id}}/navigation/{navigation_id}", session_id=session_id, page_id=page_id,
         )
 
     @server.tool()
     async def diagnostic_source(
         session_id: str,
-        page_id: str,
+        page_id: str = "",
         format: str = "md",
     ) -> str:
         """Return unsuppressed diagnostic Markdown or HTML for debugging."""
         if format not in {"md", "html"}:
             return "[error:INVALID_SOURCE_FORMAT] format must be md or html."
-        return await api.request(
-            "GET",
-            f"/v2/pages/{page_id}/source",
-            session_id=session_id,
-            params={"format": format},
+        return await page_request(
+            "GET", "/v2/pages/{page_id}/source", session_id=session_id,
+            page_id=page_id, params={"format": format},
         )
 
     @server.tool()
     async def close_session(session_id: str) -> str:
         """Close a browser session and release its resources."""
+        current_pages.pop(session_id, None)
         return await api.request("DELETE", f"/v2/sessions/{session_id}")
 
     return server

@@ -209,6 +209,7 @@ class V2Page:
     deferred: dict[str, dict[str, Any]] = field(default_factory=dict)
     deferred_keys: dict[str, str] = field(default_factory=dict)
     searches: dict[str, dict[str, Any]] = field(default_factory=dict)
+    ax_tree: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -254,9 +255,187 @@ class V2SessionService:
             session.stable_link_labels[link_id] = label
         return link_id
 
+    @staticmethod
+    def _ax_candidates(tree: dict[str, Any] | None) -> list[dict[str, str]]:
+        """Return useful, de-duplicated semantic names from Chromium AXTree."""
+        if not isinstance(tree, dict):
+            return []
+        roles = {"heading", "link", "article", "listitem", "image", "figure"}
+        generic = {
+            "link", "image", "photo", "picture", "button", "more", "next",
+            "previous", "close", "menu", "navigation", "home", "search",
+            "read more", "learn more", "view more", "skip to content",
+        }
+        candidates: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for node in tree.get("nodes", []):
+            if not isinstance(node, dict) or node.get("ignored"):
+                continue
+            role = " ".join(str(node.get("role") or "").split()).casefold()
+            if role not in roles:
+                continue
+            name = " ".join(str(node.get("name") or "").split())
+            if not name or len(name.split()) < 2 or len(name) > 240:
+                continue
+            if name.casefold() in generic:
+                continue
+            normalized = re.sub(r"[^a-z0-9]+", "", name.casefold())
+            if len(normalized) < 8 or normalized in seen:
+                continue
+            seen.add(normalized)
+            candidates.append({"name": name, "role": role})
+        candidates.sort(key=lambda item: (0 if item["role"] == "heading" else 1, -len(item["name"])))
+        return candidates
+
+    @classmethod
+    def _enrich_geometry_with_ax(
+        cls, geometry: dict[str, Any], tree: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Annotate geometry nodes with conservative AX semantic matches."""
+        candidates = cls._ax_candidates(tree)
+        if not candidates:
+            return geometry
+
+        def normalized(value: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+        def node_value(node: dict[str, Any]) -> str:
+            return " ".join((
+                node.get("contentText") or node.get("text") or node.get("label") or ""
+            ).split())
+
+        def visit(node: dict[str, Any]) -> None:
+            value_norm = normalized(node_value(node))
+            best: tuple[int, int, dict[str, str]] | None = None
+            if value_norm:
+                for candidate in candidates:
+                    candidate_norm = normalized(candidate["name"])
+                    if not candidate_norm:
+                        continue
+                    if candidate_norm == value_norm:
+                        score = 3
+                    elif len(candidate_norm) >= 12 and (
+                        candidate_norm in value_norm or value_norm in candidate_norm
+                    ):
+                        score = 2
+                    else:
+                        continue
+                    rank = (score, len(candidate_norm), candidate)
+                    if best is None or rank[:2] > best[:2]:
+                        best = rank
+            if best is not None:
+                node["ax_name"] = best[2]["name"]
+                node["ax_role"] = best[2]["role"]
+            for child in node.get("children", []):
+                visit(child)
+
+        visit(geometry)
+
+        # Some component systems expose an article heading through AXTree but
+        # omit the corresponding heading element from the simplified DOM map.
+        # Match the article's long text context to the smallest geometry
+        # container containing that text, then attach the heading as a
+        # semantic fallback. This preserves DOM geometry/order and does not
+        # inject unrelated AX-only navigation nodes.
+        nodes_by_id = {
+            str(node.get("id")): node
+            for node in tree.get("nodes", [])
+            if isinstance(node, dict) and node.get("id")
+        }
+        article_contexts: list[tuple[str, str]] = []
+
+        def descendant_values(node_id: str, values: list[str], headings: list[str]) -> None:
+            node = nodes_by_id.get(node_id)
+            if not node:
+                return
+            role = " ".join(str(node.get("role") or "").split()).casefold()
+            name = " ".join(str(node.get("name") or "").split())
+            if name and role in {"heading", "statictext", "paragraph", "link"}:
+                values.append(name)
+            if name and role == "heading":
+                headings.append(name)
+            for child_id in node.get("children", []):
+                descendant_values(str(child_id), values, headings)
+
+        for ax_node in nodes_by_id.values():
+            if " ".join(str(ax_node.get("role") or "").split()).casefold() != "article":
+                continue
+            names: list[str] = []
+            headings: list[str] = []
+            for child_id in ax_node.get("children", []):
+                descendant_values(str(child_id), names, headings)
+            context = next((name for name in names if len(name.split()) >= 12), "")
+            if context and headings:
+                article_contexts.append((headings[0], normalized(context[:260])))
+
+        if article_contexts:
+            geometry_nodes: list[dict[str, Any]] = []
+
+            def collect_geometry(node: dict[str, Any]) -> None:
+                tag = node.get("sourceTag") or node.get("tag") or ""
+                if tag in {"article", "section", "div", "group"}:
+                    geometry_nodes.append(node)
+                for child in node.get("children", []):
+                    collect_geometry(child)
+
+            collect_geometry(geometry)
+
+            def geometry_text(node: dict[str, Any]) -> str:
+                values: list[str] = []
+                own = node_value(node)
+                if own:
+                    values.append(own)
+                for child in node.get("children", []):
+                    child_value = geometry_text(child)
+                    if child_value:
+                        values.append(child_value)
+                return " ".join(values)[:12000]
+
+            for heading, context in article_contexts[:200]:
+                if len(context) < 40:
+                    continue
+                matches: list[tuple[int, int, dict[str, Any]]] = []
+                for candidate in geometry_nodes[:2000]:
+                    candidate_text = normalized(geometry_text(candidate))
+                    if context[:80] in candidate_text:
+                        rect = (list(candidate.get("rect") or []) + [0, 0, 0, 0])[:4]
+                        area = max(1, rect[2] * rect[3])
+                        tag = candidate.get("sourceTag") or candidate.get("tag") or ""
+                        matches.append((0 if tag == "article" else 1, area, candidate))
+                if matches:
+                    _, _, target = min(matches, key=lambda item: (item[0], item[1]))
+                    if not target.get("ax_name"):
+                        target["ax_name"] = heading
+                        target["ax_role"] = "heading"
+
+        return geometry
+
+    async def _settle_after_hydration(self, browser: Any, hydration: Any) -> None:
+        """Let late image/card layout shifts settle before geometry capture."""
+        if isinstance(hydration, dict) and hydration.get("attempted") and hasattr(browser, "wait_for_content_settle"):
+            await browser.wait_for_content_settle(
+                timeout_ms=10_000, poll_ms=250, stable_polls=2
+            )
+        # Hydration may temporarily scroll through lazy regions. New page
+        # renders must start at the human-visible top viewport; explicit user
+        # scroll actions use a separate path and are not reset here.
+        if hasattr(browser, "reset_viewport"):
+            await browser.reset_viewport()
+
     async def _render(self, session: V2Session, url: str) -> V2Page:
         browser = session.browser
         geometry = await browser.content_geometry(max_nodes=5000)
+        # AXTree is captured once per rendered revision and used only as a
+        # semantic fallback. Geometry still controls ordering and visibility.
+        ax_tree: dict[str, Any] = {}
+        if hasattr(browser, "accessibility_tree"):
+            try:
+                ax_tree = await browser.accessibility_tree(max_nodes=10_000)
+            except Exception:
+                # Accessibility is an optional Chromium signal; a page must
+                # remain browseable when CDP accessibility is unavailable.
+                ax_tree = {}
+        geometry = self._enrich_geometry_with_ax(geometry, ax_tree)
         atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
@@ -505,7 +684,7 @@ class V2SessionService:
         return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media,
                       {link_id: session.stable_links[link_id] for link_id in current_link_ids},
                       {link_id: session.stable_link_labels.get(link_id, "") for link_id in current_link_ids}, text_handles,
-                      controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches)
+                      controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches, ax_tree)
 
     def _markdown(self, session: V2Session) -> str:
         return self._projection_markdown(session)
@@ -518,12 +697,15 @@ class V2SessionService:
             await browser.dismiss_transient_overlays()
             if hasattr(browser, "wait_for_content_settle"):
                 await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
-            await browser.hydrate_lazy_content()
+            hydration = await browser.hydrate_lazy_content()
+            await self._settle_after_hydration(browser, hydration)
             if hasattr(browser, "force_same_tab"):
                 await browser.force_same_tab()
             now = self._now()
             session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
             session.page = await self._render(session, final_url)
+            if hasattr(browser, "reset_viewport"):
+                await browser.reset_viewport()
             self._sessions[session.id] = session
             return session, self._markdown(session)
         except Exception:
@@ -551,11 +733,14 @@ class V2SessionService:
         await session.browser.dismiss_transient_overlays()
         if hasattr(session.browser, "wait_for_content_settle"):
             await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
-        await session.browser.hydrate_lazy_content()
+        hydration = await session.browser.hydrate_lazy_content()
+        await self._settle_after_hydration(session.browser, hydration)
         if hasattr(session.browser, "force_same_tab"):
             await session.browser.force_same_tab()
         session.revision += 1
         session.page = await self._render(session, final_url)
+        if hasattr(session.browser, "reset_viewport"):
+            await session.browser.reset_viewport()
         return session, self._markdown(session)
 
     async def site_search(self, session_id: str, page_id: str, search_id: str, query: str) -> tuple[V2Session, str]:
@@ -576,11 +761,14 @@ class V2SessionService:
             raise V2SearchUnavailableError("SEARCH_NO_RESULT_CHANGE")
         final_url = result.get("url") or session.page.url
         await session.browser.dismiss_transient_overlays()
-        await session.browser.hydrate_lazy_content()
+        hydration = await session.browser.hydrate_lazy_content()
+        await self._settle_after_hydration(session.browser, hydration)
         if hasattr(session.browser, "force_same_tab"):
             await session.browser.force_same_tab()
         session.revision += 1
         session.page = await self._render(session, final_url)
+        if hasattr(session.browser, "reset_viewport"):
+            await session.browser.reset_viewport()
         return session, self._markdown(session)
 
     async def expand(self, session_id: str, page_id: str, handle_id: str, *, offset: int = 0, limit: int = 10) -> str:
@@ -1116,9 +1304,14 @@ class V2SessionService:
         visibility.
         """
         session = await self.get(session_id, page_id)
-        tree = await session.browser.accessibility_tree(
-            max_nodes=max_nodes, include_ignored=include_ignored
-        )
+        tree = session.page.ax_tree
+        if not tree or include_ignored:
+            # Normal renders cache the exposed tree. Include-ignored remains a
+            # diagnostic opt-in because it is intentionally not retained in
+            # the compact page model.
+            tree = await session.browser.accessibility_tree(
+                max_nodes=max_nodes, include_ignored=include_ignored
+            )
         nodes = {
             str(node.get("id")): node
             for node in tree.get("nodes", [])
@@ -1310,9 +1503,16 @@ class V2SessionService:
             Atomic ``contentText`` remains the most faithful representation
             for paragraphs and table cells.
             """
-            return " ".join((
+            value = " ".join((
                 node.get("contentText") or node.get("text") or node.get("label") or ""
             ).split())
+            ax_name = " ".join((node.get("ax_name") or "").split())
+            # Prefer an accessible semantic name only when the DOM value is
+            # empty or a generated wrapper label. This recovers article/card
+            # titles without replacing faithful rendered text.
+            if ax_name and (not value or re.fullmatch(r"go to\s+(?:https?://|/)[^\s]+/?", value, re.I)):
+                return ax_name
+            return value
 
         def generated_link_label(node: dict[str, Any], value: str) -> bool:
             """Whether *value* is a browser-generated link description."""
@@ -1828,6 +2028,17 @@ class V2SessionService:
                     continue
                 indexes = candidate.get("indexes", list(range(len(children))))
                 members = [children[index] for index in indexes if 0 <= index < len(children)]
+                # Do not promote a wrapper's nested card repeats into one
+                # flat list. Preserve the semantic section boundary instead.
+                structural_members = [
+                    member for member in members
+                    if (member.get("sourceTag") or member.get("tag") or "")
+                    in {"section", "article", "main", "group", "div", "ul", "ol"}
+                ]
+                nested_members = [member for member in structural_members if has_nested_repeat(member)]
+                if (len(structural_members) >= 3
+                        and len(nested_members) / len(structural_members) >= 0.75):
+                    continue
                 repeat = promote_nested_items(dict(candidate), members)
                 semantic_members = repeat.get("_members", members)
                 if (("indexes" in candidate and len(members) < 3)
@@ -1846,6 +2057,20 @@ class V2SessionService:
                     # descendants and can absorb a separate CTA such as
                     # “Value for every room”.
                     continue
+                # A layout wrapper can itself be bucketed as a repeat when its
+                # members are semantic sections (Spotify's home page is a
+                # representative case). If most structural members contain a
+                # more specific repeat, emit those nested sections instead of
+                # flattening the whole page into one block.
+                structural_members = [
+                    member for member in semantic_members
+                    if (member.get("sourceTag") or member.get("tag") or "")
+                    in {"section", "article", "main", "group", "div", "ul", "ol"}
+                ]
+                nested_members = [member for member in structural_members if has_nested_repeat(member)]
+                if (len(structural_members) >= 3
+                        and len(nested_members) / len(structural_members) >= 0.75):
+                    continue
                 pattern_repeat = candidate in fallback_repeats.get(id(node), [])
                 if not pattern_repeat and source_tag not in {"ul", "ol"} and not {"image", "price"} & core and not link_strip:
                     continue
@@ -1854,6 +2079,32 @@ class V2SessionService:
                 accepted.append(repeat)
             usable_repeats_cache[cache_key] = accepted
             return accepted
+
+        def content_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
+            """Keep strong heading/card repeats when strict bucketing rejects them."""
+            accepted = usable_repeats(node)
+            if accepted:
+                return accepted
+            raw = node.get("repeats")
+            if not isinstance(raw, list):
+                raw = [node["repeat"]] if node.get("repeat") else []
+            fallback: list[dict[str, Any]] = []
+            children = node.get("children", [])
+            for candidate in raw:
+                core = set(candidate.get("core", []))
+                if (candidate.get("items", 0) < 3
+                        or not {"heading", "image", "text"} & core
+                        or candidate.get("kind") == "link_strip"):
+                    continue
+                indexes = candidate.get("indexes", list(range(len(children))))
+                members = [children[index] for index in indexes if 0 <= index < len(children)]
+                def has_image(member: dict[str, Any]) -> bool:
+                    return ((member.get("sourceTag") or member.get("tag")) == "img"
+                            or any(has_image(child) for child in member.get("children", [])))
+                image_ratio = sum(has_image(member) for member in members) / max(1, len(members))
+                if image_ratio >= 0.75 or "price" in core:
+                    fallback.append(candidate)
+            return fallback
 
         def repeat_key(repeat: dict[str, Any]) -> tuple[tuple[int, ...], str, int]:
             return (
@@ -1868,7 +2119,7 @@ class V2SessionService:
 
         def select_primary_repeat(node: dict[str, Any]) -> None:
             nonlocal primary_repeat_node, primary_repeat_value_key, primary_repeat_score
-            for repeat in usable_repeats(node):
+            for repeat in content_repeats(node):
                 core = set(repeat.get("core", []))
                 rect = (list(node.get("rect") or []) + [0, 0, 0, 0])[:4]
                 width_ratio = rect[2] / max(1, root_width)
@@ -2127,7 +2378,23 @@ class V2SessionService:
                     return
             total_items = len(members) if viewport_band else int(repeat.get("items", len(members)))
             lines.append(f"{'  ' * depth}- {descriptor}; items:{total_items}; fields:{core}]")
-            member_values = [local_values(member) for member in members]
+            def semantic_headings(node: dict[str, Any]) -> list[str]:
+                values: list[str] = []
+                def visit(current: dict[str, Any]) -> None:
+                    tag = current.get("sourceTag") or current.get("tag") or ""
+                    if current.get("ax_role") == "heading" or re.fullmatch(r"h[1-6]", tag):
+                        value = " ".join((
+                            current.get("ax_name") or current.get("contentText")
+                            or current.get("text") or current.get("label") or ""
+                        ).split())
+                        if value and value not in values:
+                            values.append(value)
+                    for child in current.get("children", []):
+                        visit(child)
+                visit(node)
+                return values
+
+            member_values = [dedupe_repeat_values([*local_values(member), *semantic_headings(member)]) for member in members]
             common_values: set[str] = set.intersection(
                 *({comparable(value) for value in values if value} for values in member_values)
             ) if member_values else set()
@@ -2146,7 +2413,7 @@ class V2SessionService:
                     child.get("state", "visible") == "visible" and detailed_visible < max_items
                 )
                 if detailed:
-                    raw_values = local_values(child)
+                    raw_values = [*local_values(child), *semantic_headings(child)]
                     values = [
                         compact(value) for value in raw_values
                         if comparable(value) not in common_values
@@ -2170,7 +2437,11 @@ class V2SessionService:
                     values = [compact(title)] if title else []
                 media_values = image_tokens(child, [*values, *shared])[:3] if detailed else []
                 if values or media_values:
-                    if link and link in session.introduced_links:
+                    # A repeated content card needs its title at the card's
+                    # position even when the same URL was introduced earlier
+                    # (for example by an image/control). Link-strip repeats
+                    # may still use the compact repeated-link form.
+                    if link and link in session.introduced_links and "heading" not in set(repeat.get("core", [])):
                         known = comparable(session.page.link_labels.get(link, ""))
                         values = [value for value in values if comparable(value) != known] or values
                     suffix = link_suffix(link)
@@ -2248,7 +2519,7 @@ class V2SessionService:
             return merged
 
         def emit_children(node: dict[str, Any], depth: int) -> None:
-            repeats = usable_repeats(node)
+            repeats = content_repeats(node)
             repeat_for_child: dict[int, dict[str, Any]] = {}
             children = list(node.get("children", []))
             if not repeats:
@@ -2329,6 +2600,22 @@ class V2SessionService:
             if sidebar_edge is not None and node is not tree and len(rect) >= 4 and rect[0] + rect[2] <= sidebar_edge:
                 return
             if state == "below_viewport" and node is not primary_repeat_node:
+                # A compact repeated content block is usually a hero/card
+                # region, not boilerplate. Keep its titles available even
+                # when the block starts below the first viewport; otherwise a
+                # whole visible-on-scroll card row collapses to one opaque xN.
+                below_repeats = [
+                    repeat for repeat in content_repeats(node)
+                    if repeat.get("items", 0) >= 3
+                    and {"heading", "image", "text"} & set(repeat.get("core", []))
+                ]
+                if below_repeats and not viewport_band:
+                    has_below_viewport = True
+                    for repeat in below_repeats:
+                        emit_repeat(node, repeat, depth)
+                    for control_id, control in control_owners.get(id(node), []):
+                        below_lines.append((depth + 1, f"{compact(control['label'])} [{control_id}]", ""))
+                    return
                 has_below_viewport = True
                 if rect not in emitted and local_values(node):
                     emitted.add(rect)
@@ -2373,7 +2660,7 @@ class V2SessionService:
             # Repeat metadata describes this node's own children. Project
             # those families in place while retaining any unmatched siblings,
             # rather than allowing generic wrapper logic to flatten them.
-            if usable_repeats(node):
+            if content_repeats(node):
                 value = semantic_value(rendered_value(node))
                 if generated_link_label(node, value):
                     value = ""
@@ -2383,6 +2670,9 @@ class V2SessionService:
                 emit_children(node, depth)
                 return
             value = semantic_value(rendered_value(node))
+            ax_heading = " ".join((node.get("ax_name") or "").split()) if node.get("ax_role") == "heading" else ""
+            if ax_heading and comparable(ax_heading) != comparable(value):
+                lines.append(f"{'  ' * depth}- {compact(ax_heading)}")
             if generated_link_label(node, value):
                 value = ""
             if citation_fragment(value) or re.fullmatch(r"[.,:;|·›]+", value):
@@ -2527,6 +2817,42 @@ class V2SessionService:
             emit_children(node, depth)
 
         emit(tree)
+
+        # A dynamic search result can retain its anchor in the geometry map
+        # while the repeat projector emits only the heading text. Reattach
+        # handles for linked headings at their rendered line, keeping results
+        # followable without exposing every auxiliary link.
+        heading_links: list[tuple[str, str]] = []
+
+        def collect_heading_links(node: dict[str, Any], in_heading: bool = False) -> None:
+            tag = node.get("sourceTag") or node.get("tag") or ""
+            heading = in_heading or bool(re.fullmatch(r"h[1-6]", tag))
+            link_id = node.get("link_id")
+            if heading and link_id:
+                label = session.page.link_labels.get(link_id, "") or " ".join((node.get("label") or node.get("text") or "").split())
+                if label and (link_id, label) not in heading_links:
+                    heading_links.append((link_id, label))
+            for child in node.get("children", []):
+                collect_heading_links(child, heading)
+
+        collect_heading_links(tree)
+        for link_id, label in heading_links:
+            if link_id in response_links or len(label.split()) < 2:
+                continue
+            target = comparable(label)
+            if len(target) < 8:
+                continue
+            for line_index, line in enumerate(lines):
+                if not line.lstrip().startswith("-") or f"[{link_id}]" in line:
+                    continue
+                candidate = re.sub(r"\[[^\]]+\]", " ", line.lstrip(" -"))
+                candidate = comparable(candidate)
+                if candidate == target or (len(target) >= 16 and target in candidate):
+                    lines[line_index] = line.rstrip() + f" [{link_id}]"
+                    response_links.add(link_id)
+                    session.introduced_links.add(link_id)
+                    break
+
         if has_below_viewport and not fragment_title:
             lines.extend(("", "## Below viewport [BV]", ""))
             if below_lines:
@@ -2614,6 +2940,8 @@ class V2SessionService:
         await session.browser.submit_form(action["selector"])
         session.revision += 1
         session.page = await self._render(session, session.page.url)
+        if hasattr(session.browser, "reset_viewport"):
+            await session.browser.reset_viewport()
         return session, self._markdown(session)
 
     async def delete(self, session_id: str) -> None:

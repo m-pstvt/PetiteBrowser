@@ -1207,7 +1207,7 @@ class BrowserSession:
             // (Wikipedia's language/project lists, article TOCs), unlike the
             // global header navigation handled separately. Keep it in the
             // geometry map; only explicit navigation landmarks are omitted.
-            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, header, aside, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+            const ignored = 'script, style, template, noscript, form, input, select, textarea, button, sup, .reference, .mw-ref, [role="doc-noteref"], [role="doc-biblioref"], [role="banner"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const componentOf = element => {
                 const stateClass = /^(?:active|current|selected|visible|hidden|open|closed|disabled|enabled|focus|hover|loaded|loading|swiper-slide-(?:active|next|prev|visible|fully-visible)|slick-(?:active|current))$/i;
@@ -1243,6 +1243,12 @@ class BrowserSession:
             };
             const walk = element => {
                 if (++visited > maxNodes || element.matches(ignored)) return null;
+                // Some sites use plain header/aside elements as layout
+                // wrappers inside the primary content (for example Yale).
+                // Ignore global chrome, but retain semantic content nested
+                // under main/article landmarks.
+                if (element.matches('header, aside')
+                        && !element.closest('main, [role="main"], article')) return null;
                 const enclosingLink = element.closest('a[href]');
                 const rawLink = enclosingLink?.getAttribute('href') || '';
                 const modalLink = /^javascript:/i.test(rawLink)
@@ -1819,6 +1825,13 @@ class BrowserSession:
         if self.page is None:
             raise RuntimeError("browser session is not open")
         return await self.page.evaluate("""query => [...document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"], a[href]')].map(element => { const rect = element.getBoundingClientRect(); const style = getComputedStyle(element); return {tag: element.tagName.toLowerCase(), label: (element.innerText || element.value || element.getAttribute("aria-label") || "").replace(/\s+/g, " " ).trim(), href: element.href || null, visible: style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0, x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height)}; }).filter(item => item.label.toLowerCase().includes(query.toLowerCase()))""", query)
+
+    async def reset_viewport(self) -> None:
+        """Return a newly rendered page to the top of the document."""
+        if self.page is None:
+            raise RuntimeError("browser session is not open")
+        await self.page.evaluate("window.scrollTo(0, 0)")
+        await self.page.wait_for_timeout(50)
 
     async def screenshot(self) -> bytes:
         """Capture the current viewport, suitable for OCR processing."""
