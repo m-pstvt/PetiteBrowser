@@ -145,6 +145,94 @@ Rescore an existing batch without rerunning it. By default this prints a compact
 
 Use `--summary` for aggregate pass/score/token totals. Use `--llm-judge` only when you explicitly want a model-based second opinion; it makes new OpenRouter calls.
 
+## Three-model, three-arm comparison
+
+For a controlled, reproducible comparison use these five stable tasks:
+
+| Task | Page type | What is checked |
+|---|---|---|
+| `stonehenge-facts` | Wikipedia facts | Official name and location |
+| `inspector-teeth-government` | Wikipedia article | Government and leadership group |
+| `salman-khan-profile` | Wikipedia profile | Birth date, birthplace, occupations |
+| `ffmpeg-synopsis` | Reference page | Command synopsis and option groups |
+| `birmingham-profile` | Wikipedia profile | Country, region, historical periods |
+
+`benchmark/matrix.py` runs Petite Browser and Jina Reader with each selected
+OpenRouter model, then runs Hyperbrowser once. Hyperbrowser uses its managed
+model, so it is intentionally not repeated for every OpenRouter model. The
+default matrix is:
+
+| Arm | `~google/gemini-flash-latest` | `z-ai/glm-5.3` | `openai/gpt-5.6-luna` | Hyperbrowser managed |
+|---|---:|---:|---:|---:|
+| Petite Browser | 5 tasks | 5 tasks | 5 tasks | — |
+| Jina Reader | 5 tasks | 5 tasks | 5 tasks | — |
+| Hyperbrowser | — | — | — | 5 tasks, one run |
+
+The six controlled cells use the same task, model, and OpenRouter key. The
+Hyperbrowser column is a provider-managed baseline. Its API exposes credits used,
+which the adapter converts to a provider-cost estimate; managed-model tokens
+are not exposed and the estimate should be checked against the Hyperbrowser
+dashboard. Set the provider keys first:
+
+```bash
+export OPENROUTER_API_KEY='your-openrouter-key'
+export JINA_API_KEY='your-jina-key'
+export HYPERBROWSER_API_KEY='your-hyperbrowser-key'
+```
+
+Run the complete matrix (the local Petite API must already be running):
+
+```bash
+.venv/bin/python benchmark/matrix.py run \
+  --output-dir benchmark/task-runs/comparison-01
+```
+
+To omit Hyperbrowser, add `--skip-hyperbrowser`. To use exact model IDs from
+your OpenRouter account, pass them explicitly with `--models`; model IDs are
+provider-specific and may change:
+
+```bash
+.venv/bin/python benchmark/matrix.py run \
+  --models '~google/gemini-flash-latest' z-ai/glm-5.3 openai/gpt-5.6-luna \
+  --skip-hyperbrowser \
+  --output-dir benchmark/task-runs/comparison-01
+```
+
+Generate a README-ready Markdown matrix after the runs finish:
+
+```bash
+.venv/bin/python benchmark/matrix.py report \
+  benchmark/task-runs/comparison-01 \
+  --output benchmark/task-runs/comparison-01/comparison.md
+```
+
+The report starts with an aggregate grid (completion, pass rate, mean score,
+tokens, cost, and average tool calls), followed by the five-task matrix and
+normalized answer rows. It does not claim a result for missing or blocked
+runs; those cells are shown as `—` or `error`. Do not paste credentials or raw
+run logs into the public README.
+
+### Hyperbrowser billing snapshot
+
+Hyperbrowser does not expose managed-agent token usage through the session
+endpoint, but it does return `creditsUsed`. To fetch billing details for the
+Hyperbrowser sessions recorded by a local batch and generate a README-ready
+section:
+
+```bash
+export HYPERBROWSER_API_KEY='your-hyperbrowser-key'
+.venv/bin/python benchmark/hyperbrowser_billing.py \
+  --run-dir benchmark/task-runs/comparison-01/hyperbrowser-managed
+```
+
+The script writes `billing.json` and `billing.md` beside the run results. By
+default it filters to today; use `--all` to include every session in the
+folder. The USD figure is a configurable estimate based on
+`HYPERBROWSER_CREDIT_USD` (default `$0.001` per credit), not an account-wide
+invoice. Check the Hyperbrowser dashboard before publishing the amount. If `billing.json` exists, the matrix
+report uses its final session values instead of provisional values captured
+while the task was finishing.
+
 ## Local comparison page
 
 Start the API first, then start the dashboard:

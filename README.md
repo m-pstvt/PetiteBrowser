@@ -21,6 +21,28 @@ The goal is not to hide information permanently. The first response exposes a
 compact reading view, while links, disclosures, text ranges, media, repeated
 items, and lower viewports can be requested on demand.
 
+## Benchmark snapshot
+
+Five stable read-only tasks were run with the same prompts and pages. The
+current snapshot shows that Petite Browser preserved task accuracy while using
+26–55% fewer model tokens than the Jina Reader arm for the same model.
+
+| Arm / model | Correct | Model tokens | Model cost |
+|---|---:|---:|---:|
+| Petite / `openai/gpt-5.6-luna` | 5/5 (100%) | 60,027 | $0.009940 |
+| Jina / `openai/gpt-5.6-luna` | 4/5 (96%) | 133,783 | $0.033773 |
+| Petite / `~google/gemini-flash-latest` | 5/5 (100%) | 111,111 | $0.044641 |
+| Jina / `~google/gemini-flash-latest` | 5/5 (100%) | 150,958 | $0.075013 |
+| Petite / `z-ai/glm-5.3` | 5/5 (100%) | 81,801 | $0.057929 |
+| Jina / `z-ai/glm-5.3` | 5/5 (100%) | 136,345 | $0.191975 |
+| Hyperbrowser / managed model | 5/5 (100%) | unreported | ~$0.003382* |
+
+*Hyperbrowser reports session credits rather than model tokens; the amount is
+an adapter estimate from the billing snapshot, not an account invoice. These
+are illustrative local measurements, not a guarantee for every site or model.
+See the [benchmark instructions](benchmark/README.md#three-model-three-arm-comparison)
+for methodology and rerun commands.
+
 ## What it is—and is not
 
 Petite Browser is primarily a reading and navigation layer. It is not intended
@@ -134,6 +156,13 @@ The repository includes:
   web search, and optional Hyperbrowser comparisons;
 - a local MCP server exposing the same browser session actions over stdio; and
 - benchmark scripts for recording token, cost, answer, and latency metrics.
+
+The reproducible five-task comparison matrix is documented in
+[`benchmark/README.md`](benchmark/README.md#three-model-three-arm-comparison).
+It compares Petite Browser and Jina Reader across three controllable models,
+with one Hyperbrowser managed-model baseline. The report records correctness,
+tokens, cost, and tool calls; provider keys and live measurements are kept
+outside the repository.
 
 Comparison providers require your own keys. Keys entered into the local
 dashboard are used by that process and are not supplied by this project.
