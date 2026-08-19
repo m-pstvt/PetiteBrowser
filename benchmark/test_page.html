@@ -36,6 +36,12 @@ details summary { cursor: pointer; font-weight: 700; } .progress { display: grid
 .arm { border: 1px solid var(--line); border-radius: 10px; padding: 11px; background:#ffffff08; } .arm strong { display: block; margin-bottom: 4px; }
 .status { font-size: .9rem; } .queued { color: var(--muted); } .running { color: #bb6b00; } .done { color: #08753c; } .error { color: #be2435; }
 .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px,1fr)); gap: 14px; }
+.batch-metrics { overflow-x:auto; margin: 10px 0 16px; border:1px solid var(--line); border-radius:10px; }
+.batch-metrics table { min-width: 760px; }
+.batch-metrics th { padding: 7px 8px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+.batch-metrics td { padding: 7px 8px; vertical-align:top; min-width:72px; }
+.batch-metrics .result-cell { min-width:160px; max-width:260px; white-space:normal; overflow-wrap:anywhere; }
+.batch-metrics .best { background:#17803d22; color:#08753c; font-weight:750; }
 .result { margin:0; display:flex; flex-direction:column; gap:10px; } .result h3 { margin: 0; } .result-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
 .run-meta { margin:2px 0 0; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
 .pill, .mode { display:inline-flex; align-items:center; border-radius:999px; padding:4px 9px; font-size:.76rem; font-weight:750; background:#2459d61a; color:var(--accent); white-space:nowrap; }
@@ -99,7 +105,7 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
 </form>
 
 <section class="card" id="progress-card" hidden><h2>Progress</h2><div id="progress" class="progress"></div></section>
-<section class="card" id="batch-card" hidden><h2>Task batch</h2><p id="batch-summary" class="note"></p><div id="batch-results" class="results"></div></section>
+<section class="card" id="batch-card" hidden><h2>Task batch</h2><p id="batch-summary" class="note"></p><div id="batch-metrics" class="batch-metrics" hidden></div><div id="batch-results" class="results"></div></section>
 <section class="card" id="results-card" hidden><h2>Results</h2><p id="summary"></p><div id="similarity" class="card similarity" hidden></div><div id="results" class="results"></div></section>
 
 <script>
@@ -275,7 +281,56 @@ async function poll(jobId, renderSingle = true) {
     await new Promise(resolve => setTimeout(resolve, 600));
   }
 }
+let batchRecords = [];
+function batchArmMetric(arm) {
+  if (!arm || arm.status === 'error') return {answer: arm?.message || 'error', tokens: null, cost: null};
+  const result = arm.result || {};
+  const usage = result.usage || {};
+  const cost = result.cost ?? result.hyperbrowser_cost_usd;
+  return {
+    answer: result.answer || '(no answer)',
+    tokens: usage.total_tokens == null ? null : Number(usage.total_tokens),
+    cost: cost == null ? null : Number(cost),
+  };
+}
+function compactBatchAnswer(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  return text.length <= 90 ? text : text.slice(0, 89) + '…';
+}
+function renderBatchMetrics() {
+  const box = $('batch-metrics');
+  if (!batchRecords.length) { box.hidden = true; box.replaceChildren(); return; }
+  const arms = [...new Set(batchRecords.flatMap(record => Object.keys(record.job.arms || {})))];
+  const table = document.createElement('table');
+  const caption = document.createElement('caption'); caption.textContent = 'Batch summary · green marks the lowest reported tokens or cost for each task.'; caption.className = 'run-meta'; table.append(caption);
+  const head = table.createTHead();
+  const groupRow = head.insertRow();
+  const taskHead = document.createElement('th'); taskHead.rowSpan = 2; taskHead.textContent = 'Task'; groupRow.append(taskHead);
+  for (const arm of arms) { const cell = document.createElement('th'); cell.colSpan = 3; cell.textContent = armNames[arm] || arm; groupRow.append(cell); }
+  const subRow = head.insertRow();
+  for (const _ of arms) for (const label of ['Result', 'Tokens', 'Cost']) { const cell = document.createElement('th'); cell.textContent = label; subRow.append(cell); }
+  const body = table.createTBody();
+  for (const record of batchRecords) {
+    const row = body.insertRow();
+    const taskCell = row.insertCell(); taskCell.textContent = record.task.id;
+    const metrics = arms.map(arm => batchArmMetric(record.job.arms?.[arm]));
+    const tokenValues = metrics.map(metric => metric.tokens).filter(value => value != null && Number.isFinite(value));
+    const costValues = metrics.map(metric => metric.cost).filter(value => value != null && Number.isFinite(value));
+    const minTokens = tokenValues.length ? Math.min(...tokenValues) : null;
+    const minCost = costValues.length ? Math.min(...costValues) : null;
+    for (const metric of metrics) {
+      const resultCell = row.insertCell(); resultCell.className = 'result-cell'; resultCell.textContent = compactBatchAnswer(metric.answer);
+      const tokenCell = row.insertCell(); tokenCell.textContent = metric.tokens == null ? '—' : metric.tokens.toLocaleString();
+      if (minTokens != null && metric.tokens === minTokens) tokenCell.className = 'best';
+      const costCell = row.insertCell(); costCell.textContent = metric.cost == null ? 'unreported' : '$' + metric.cost.toFixed(6);
+      if (minCost != null && metric.cost === minCost) costCell.className = 'best';
+    }
+  }
+  box.replaceChildren(table); box.hidden = false;
+}
 function appendBatchResult(task, job) {
+  batchRecords.push({task, job});
+  renderBatchMetrics();
   const wrapper = document.createElement('article'); wrapper.className = 'card result';
   const heading = document.createElement('h3'); heading.textContent = (task.suite || 'task') + ' · ' + task.id; wrapper.append(heading);
   const prompt = document.createElement('p'); prompt.className = 'run-meta'; prompt.textContent = task.prompt; wrapper.append(prompt);
@@ -316,7 +371,7 @@ $('run-form').addEventListener('submit', async event => {
     $('error').textContent = 'Select at least one comparison.'; return;
   }
   const button = $('execute'); button.disabled = true; $('error').textContent = '';
-  $('batch-card').hidden = false; $('batch-results').replaceChildren(); $('batch-summary').textContent = `0/${selected.length} tasks complete`;
+  $('batch-card').hidden = false; $('batch-results').replaceChildren(); $('batch-metrics').replaceChildren(); $('batch-metrics').hidden = true; batchRecords = []; $('batch-summary').textContent = `0/${selected.length} tasks complete`;
   $('results-card').hidden = true;
   let completed = 0;
   try {
