@@ -66,6 +66,8 @@ def evaluate_run(
             answer = str(result.get("answer") or "")
             record["answer"] = answer
             record["tools"] = _tool_count(result)
+            usage = result.get("usage") or {}
+            record["tokens"] = int(usage.get("total_tokens") or 0)
             record["cost"] = _reported_cost(result)
             score = evaluate_answer(task, answer)
             record["deterministic_judge"] = score
@@ -73,7 +75,6 @@ def evaluate_run(
                 stats["scores"].append(float(score["score"]))
             if score.get("passed") is True:
                 stats["passed"] += 1
-            usage = result.get("usage") or {}
             stats["model_tokens"] += int(usage.get("total_tokens") or 0)
             stats["api_calls"] += int(usage.get("api_calls") or 0)
             if result.get("cost") is not None:
@@ -123,8 +124,8 @@ def _short_output(value: Any, limit: int = 96) -> str:
 
 
 def _print_table(report: dict[str, Any]) -> None:
-    headers = ("TASK", "ARM", "MODEL", "TOOLS", "COST", "OUTPUT", "SCORE")
-    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    headers = ("TASK", "ARM", "MODEL", "TOKENS", "COST", "TOOLS", "SCORE", "ANSWER")
+    rows: list[tuple[str, str, str, str, str, str, str, str]] = []
     for record in report["records"]:
         score = record.get("deterministic_judge") or {}
         if record.get("status") != "done":
@@ -138,10 +139,11 @@ def _print_table(report: dict[str, Any]) -> None:
             str(record.get("task_id", "")),
             str(record.get("arm", "")),
             str(record.get("model", "")),
-            str(record.get("tools", "—")),
+            str(record.get("tokens", "—")),
             str(record.get("cost", "unreported")),
-            _short_output(output),
+            str(record.get("tools", "—")),
             score_text,
+            _short_output(output),
         ))
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) if rows else len(headers[i]) for i in range(len(headers))]
     print("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))))

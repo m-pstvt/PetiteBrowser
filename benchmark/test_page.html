@@ -25,6 +25,8 @@ button.secondary { background: transparent; color: inherit; border-color: #aeb9c
 .checks { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 12px 0 16px; } .checks label { margin: 0; font-weight: 500; }
 .checks input { width: auto; margin-right: 5px; }
 .task-bulk { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.task-panel { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.task-panel summary { color: var(--accent); }
 .task-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .task-checklist { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:8px; max-height:380px; overflow:auto; padding:8px 0; }
 .task-check { display:flex; gap:8px; align-items:flex-start; margin:0; padding:9px 10px; border:1px solid var(--line); border-radius:9px; font-weight:500; background:#2459d608; }
@@ -67,16 +69,23 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
 
 <section class="card">
   <h2>Task</h2>
-  <div class="row"><div><label for="task-select">Saved task (single run)</label><select id="task-select"><option value="">Choose a task or enter one below</option></select></div><button class="secondary small" id="reload-tasks" type="button">Reload tasks</button></div>
-  <div class="task-bulk">
-    <label>Run a task batch</label>
-    <p class="note">Select any demo or coverage tasks. They run one at a time with the settings below; results stay visible together.</p>
-    <div class="task-actions"><button class="secondary small" id="select-all-tasks" type="button">Select all</button><button class="secondary small" id="clear-tasks" type="button">Clear</button><span id="task-count" class="note">0 selected</span></div>
-    <div id="task-checklist" class="task-checklist"></div>
+  <div class="checks" role="radiogroup" aria-label="Task source">
+    <label><input type="radio" name="task-mode" value="preset" checked> Preset tasks</label>
+    <label><input type="radio" name="task-mode" value="custom"> Custom task</label>
   </div>
-  <div class="task-grid"><div><label for="url">Starting URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div></div>
-  <label for="prompt">What should the agent do?</label><textarea id="prompt" required placeholder="Find the first headline and its publication time."></textarea>
-  <div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div>
+  <details id="preset-panel" class="task-panel" open>
+    <summary>Preset tasks</summary>
+    <p class="note">Choose one or more saved demo or coverage tasks. They run sequentially and their results remain visible together.</p>
+    <div class="task-actions"><button class="secondary small" id="select-all-tasks" type="button">Select all</button><button class="secondary small" id="clear-tasks" type="button">Clear</button><button class="secondary small" id="reload-tasks" type="button">Reload</button><span id="task-count" class="note">0 selected</span></div>
+    <div id="task-checklist" class="task-checklist"></div>
+  </details>
+  <details id="custom-panel" class="task-panel">
+    <summary>Custom task</summary>
+    <p class="note">Run one URL and prompt using the same comparison settings.</p>
+    <label for="url">Starting URL</label><input id="url" type="url" value="https://example.com">
+    <label for="prompt">What should the agent do?</label><textarea id="prompt" placeholder="Find the first headline and its publication time."></textarea>
+  </details>
+  <div class="task-grid"><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div><div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div></div>
   <label>Comparisons</label>
   <div class="checks">
     <label><input id="run-petite" type="checkbox" checked> Petite Browser</label>
@@ -84,7 +93,7 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
     <label><input id="run-search" type="checkbox" checked> OpenRouter web search</label>
     <label><input id="run-hyperbrowser" type="checkbox"> Hyperbrowser Browser-Use</label>
   </div>
-  <div class="task-actions"><button id="run" type="submit">Run selected comparisons</button><button id="run-selected" class="secondary" type="button">Run selected tasks</button></div>
+  <button id="execute" type="submit">Execute tasks</button>
   <p id="error"></p>
 </section>
 </form>
@@ -122,23 +131,32 @@ function renderTaskChecklist() {
   updateTaskCount();
 }
 async function loadTasks() {
-  const select = $('task-select');
   try {
     const response = await fetch('/api/tasks');
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || 'Task list failed');
     savedTasks = data.tasks || [];
-    select.replaceChildren(new Option('Choose a task or enter one below', ''));
-    for (const task of savedTasks) select.append(new Option((task.suite || 'task') + ' · ' + task.id + ' — ' + task.prompt, task.id));
     renderTaskChecklist();
   } catch (error) { $('error').textContent = error.message; }
 }
-$('task-select').addEventListener('change', () => {
-  const task = savedTasks.find(value => value.id === $('task-select').value);
-  if (!task) return;
-  $('url').value = task.url;
-  $('prompt').value = task.prompt;
-});
+let switchingMode = false;
+function setTaskMode(mode) {
+  if (switchingMode) return;
+  switchingMode = true;
+  const preset = mode === 'preset';
+  $('preset-panel').open = preset;
+  $('custom-panel').open = !preset;
+  document.querySelector(`input[name="task-mode"][value="${mode}"]`).checked = true;
+  switchingMode = false;
+}
+for (const input of document.querySelectorAll('input[name="task-mode"]')) {
+  input.addEventListener('change', () => setTaskMode(input.value));
+}
+for (const panel of [$('preset-panel'), $('custom-panel')]) {
+  panel.addEventListener('toggle', () => {
+    if (!switchingMode && panel.open) setTaskMode(panel.id === 'preset-panel' ? 'preset' : 'custom');
+  });
+}
 $('select-all-tasks').addEventListener('click', () => {
   document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => { input.checked = true; });
   updateTaskCount();
@@ -275,15 +293,29 @@ function appendBatchResult(task, job) {
   }
   $('batch-results').append(wrapper);
 }
-$('run-selected').addEventListener('click', async () => {
+function tasksToExecute() {
+  const mode = document.querySelector('input[name="task-mode"]:checked')?.value || 'preset';
+  if (mode === 'custom') {
+    const url = $('url').value.trim();
+    const prompt = $('prompt').value.trim();
+    if (!url || !prompt) throw new Error('Enter both a custom URL and prompt.');
+    return [{id: 'custom-task', suite: 'custom', url, prompt}];
+  }
   const selected = [...document.querySelectorAll('#task-checklist input[type=checkbox]:checked')]
     .map(input => savedTasks[Number(input.dataset.taskIndex)]).filter(Boolean);
-  if (!selected.length) { $('error').textContent = 'Select at least one task first.'; return; }
+  if (!selected.length) throw new Error('Select at least one preset task first.');
+  return selected;
+}
+$('run-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  let selected;
+  try { selected = tasksToExecute(); }
+  catch (error) { $('error').textContent = error.message; return; }
   if (!$('openrouter-key').value.trim()) { $('error').textContent = 'Enter an OpenRouter key first.'; return; }
   if (!$('run-petite').checked && !$('run-jina').checked && !$('run-search').checked && !$('run-hyperbrowser').checked) {
     $('error').textContent = 'Select at least one comparison.'; return;
   }
-  const button = $('run-selected'); button.disabled = true; $('run').disabled = true; $('error').textContent = '';
+  const button = $('execute'); button.disabled = true; $('error').textContent = '';
   $('batch-card').hidden = false; $('batch-results').replaceChildren(); $('batch-summary').textContent = `0/${selected.length} tasks complete`;
   $('results-card').hidden = true;
   let completed = 0;
@@ -298,13 +330,7 @@ $('run-selected').addEventListener('click', async () => {
   } catch (error) {
     $('error').textContent = error.message;
     $('batch-summary').textContent = `${completed}/${selected.length} tasks complete; batch stopped`;
-  } finally { button.disabled = false; $('run').disabled = false; }
-});
-$('run-form').addEventListener('submit', async event => {
-  event.preventDefault(); const button = $('run'); button.disabled = true; $('error').textContent = ''; $('results-card').hidden = true;
-  try { await poll(await startJob(requestPayload()), true); }
-  catch (error) { $('error').textContent = error.message; }
-  finally { button.disabled = false; }
+  } finally { button.disabled = false; }
 });
 </script>
 </body>

@@ -135,7 +135,7 @@ The broader cross-site manifest is `benchmark/tasks/coverage.json`. It covers
 BBC, Al Jazeera, TMDB, Dunelm, government sites, Ace Hardware, NOTHS, and BBC
 Good Food. Live or changing tasks use manual review rubrics.
 
-Rescore an existing batch without rerunning it. By default this prints a compact task/model/tools/cost/output/score table:
+Rescore an existing batch without rerunning it. By default this prints a compact task/model/tokens/cost/tools/score/answer table:
 
 ```bash
 .venv/bin/python benchmark/evaluate.py \
