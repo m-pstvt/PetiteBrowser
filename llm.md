@@ -4,9 +4,9 @@ Markdown-first, read-only web access. Indentation shows ownership. Labels such a
 
 ## Handles
 
-`[lN]` link · `[tN;w:N]` text · `[bN]` disclosure · `[mN]` media · `[nN]` hidden navigation · `[qN]` site search · `[xN]` deferred items · `[iN]` item · `[fN]` form · `[scroll]` next viewport. Never invent IDs. A bare repeated `[lN]` keeps its earlier label/URL. Replace any `~N` phrase alias using the response glossary; aliases stay stable in the session.
+`[lN]` link · `[tN;w:N]` text · `[bN]` disclosure · `[mN]` media · `[nN]` hidden navigation · `[qN]` site search · `[xN]` deferred items · `[iN]` item · `[fN]` form · `[scroll]` next viewport. Use AX search for semantic labels; full AXTree is diagnostic-only. Never invent IDs. A bare repeated `[lN]` keeps its earlier label/URL. Replace any `~N` phrase alias using the response glossary; aliases stay stable in the session.
 
-Keep `X-Session-Id` on every request and use the latest `X-Page-Id`. Links last for the session; other IDs belong to the current page. Scrolling keeps the page revision and old IDs valid. Sessions expire after five minutes.
+Keep `X-Session-Id` on every request and use the latest `X-Page-Id`. `[page:pN]` marks a page boundary; same-page fragments may omit it. Links last for the session; other IDs belong to the current page. Scrolling keeps the page revision and old IDs valid. Sessions expire after five minutes.
 
 ## Start
 
@@ -39,6 +39,7 @@ Media details: `GET /v2/pages/{page}/media/mN`
 Forms: `GET /v2/pages/{page}/forms/fN`; submit only when the task requires it.
 
 Diagnostics: `/v2/pages/{page}/source?format=md` or `format=html`.
+AX search: `GET /v2/pages/{page}/axtree/search?query=word&limit=20`; returns compact semantic matches and parents, not the full tree.
 
 ## Strategy
 

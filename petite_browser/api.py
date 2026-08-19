@@ -137,6 +137,27 @@ def create_app() -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
 
+    @app.get("/v2/pages/{page_id}/axtree/search", response_class=PlainTextResponse)
+    async def v2_axtree_search(
+        page_id: str,
+        query: str,
+        request: Request,
+        role: str = "",
+        limit: int = 20,
+        x_session_id: str = Header(alias="X-Session-Id"),
+    ):
+        try:
+            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v2_session_service.axtree_search(
+                x_session_id, page_id, query, role=role,
+                limit=max(1, min(limit, 50)),
+            )
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_AX_SEARCH]") from error
+
     @app.get("/v2/pages/{page_id}/axtree", response_class=PlainTextResponse)
     async def v2_axtree(
         page_id: str,

@@ -1369,6 +1369,92 @@ class V2SessionService:
         lines.insert(1, "")
         return "\n".join(lines) + "\n"
 
+    async def axtree_search(
+        self,
+        session_id: str,
+        page_id: str,
+        query: str,
+        *,
+        role: str = "",
+        limit: int = 20,
+    ) -> str:
+        """Search AXTree names and return compact semantic matches."""
+        session = await self.get(session_id, page_id)
+        query = " ".join((query or "").split())
+        if not query or len(query) > 200:
+            raise ValueError("AX search query must contain 1–200 characters")
+        limit = max(1, min(int(limit), 50))
+        requested_role = " ".join((role or "").split()).casefold()
+        tree = session.page.ax_tree
+        if not tree:
+            tree = await session.browser.accessibility_tree(max_nodes=10_000)
+        nodes = {
+            str(node.get("id")): node
+            for node in tree.get("nodes", [])
+            if isinstance(node, dict) and node.get("id")
+        }
+        needle = query.casefold()
+
+        def value_text(node: dict[str, Any]) -> str:
+            for key in ("name", "value", "description"):
+                value = " ".join(str(node.get(key) or "").split())
+                if value:
+                    return value
+            return ""
+
+        def state_text(node: dict[str, Any]) -> str:
+            properties = node.get("properties") or {}
+            states = []
+            for key in ("expanded", "selected", "checked", "disabled", "focusable"):
+                if key in properties and properties[key] not in (None, ""):
+                    states.append(f"{key}:{str(properties[key]).lower()}")
+            return f" [{', '.join(states)}]" if states else ""
+
+        matches: list[dict[str, Any]] = []
+        for node in nodes.values():
+            if node.get("ignored"):
+                continue
+            node_role = " ".join(str(node.get("role") or "node").split())
+            if requested_role and node_role.casefold() != requested_role:
+                continue
+            label = value_text(node)
+            haystack = " ".join((node_role, label, str(node.get("value") or ""))).casefold()
+            if needle not in haystack:
+                continue
+            ancestors: list[dict[str, str]] = []
+            parent_id = str(node.get("parent_id") or "")
+            visited: set[str] = set()
+            while parent_id and parent_id not in visited and len(ancestors) < 3:
+                visited.add(parent_id)
+                parent = nodes.get(parent_id)
+                if not parent:
+                    break
+                if not parent.get("ignored"):
+                    ancestors.append({
+                        "role": " ".join(str(parent.get("role") or "node").split()),
+                        "label": value_text(parent),
+                    })
+                parent_id = str(parent.get("parent_id") or "")
+            matches.append({"node": node, "role": node_role, "label": label, "ancestors": list(reversed(ancestors))})
+            if len(matches) >= limit:
+                break
+
+        lines = [
+            f"# {session.page.title} — accessibility search", "",
+            f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]",
+            f"[AXSearch: {query}; matches:{len(matches)}; semantic exposure, not geometry]", "",
+        ]
+        for match in matches:
+            node = match["node"]
+            label = f" {match['label']}" if match["label"] else ""
+            lines.append(f"- `{match['role']}`{state_text(node)}{label} [ax:{node.get('id')}]")
+            for parent in match["ancestors"]:
+                parent_label = f" {parent['label']}" if parent["label"] else ""
+                lines.append(f"  - parent `{parent['role']}`{parent_label}")
+        if not matches:
+            lines.append("- No accessibility matches.")
+        return "\n".join(lines) + "\n"
+
     async def geometry(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
         """Return the experimental content-only visual map for a page."""
         session = await self.get(session_id, page_id)

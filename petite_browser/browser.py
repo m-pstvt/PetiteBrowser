@@ -1771,8 +1771,25 @@ class BrowserSession:
         """Expand one previously discovered disclosure in the current page context."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
-        await self.page.locator(selector).click(timeout=5_000)
+        await self._click_disclosure(self.page.locator(selector))
         await self.page.wait_for_timeout(250)
+
+    async def _click_disclosure(self, control: Any, *, timeout: int = 5_000) -> None:
+        """Click a disclosure, tolerating stale/inert overlays from site dialogs.
+
+        Some sites leave an ``open`` dialog in the DOM while its CSS hides it.
+        Playwright then reports that the dialog intercepts pointer events even
+        though the target disclosure is visible. A forced click is a narrow
+        fallback for this timeout case; normal actionability checks remain the
+        first attempt.
+        """
+        try:
+            await control.click(timeout=timeout)
+        except Exception as error:
+            message = f"{type(error).__name__}: {error}".casefold()
+            if "timeout" not in message:
+                raise
+            await control.click(timeout=timeout, force=True)
 
     async def disclosure_text(self, selector: str) -> str:
         """Read one disclosure's rendered DOM text, restoring a closed state."""
@@ -1781,7 +1798,7 @@ class BrowserSession:
         control = self.page.locator(selector)
         was_expanded = await control.get_attribute("aria-expanded") == "true"
         if not was_expanded:
-            await control.click(timeout=5_000)
+            await self._click_disclosure(control)
             await self.page.wait_for_timeout(150)
         try:
             return await control.evaluate(r"""element => {
@@ -1817,7 +1834,7 @@ class BrowserSession:
             }""")
         finally:
             if not was_expanded:
-                await control.click(timeout=5_000)
+                await self._click_disclosure(control)
                 await self.page.wait_for_timeout(100)
 
     async def matching_controls(self, query: str) -> list[dict[str, Any]]:

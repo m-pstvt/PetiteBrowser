@@ -222,6 +222,20 @@ def test_v2_service_axtree_reports_roles_names_and_ignored_count():
     run(service.close_all())
 
 
+def test_v2_service_axtree_search_returns_matches_and_compact_parents():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    output = run(service.axtree_search(session.id, session.page.id, "featured products"))
+
+    assert "accessibility search" in output
+    assert "[AXSearch: featured products; matches:1;" in output
+    assert "`heading` Featured products [ax:h1]" in output
+    assert "parent `main`" in output
+    assert "accessibility tree" not in output
+    run(service.close_all())
+
+
 def test_v2_service_returns_full_rendered_diagnostics():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

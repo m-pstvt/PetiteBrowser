@@ -379,3 +379,38 @@ def test_accessibility_tree_normalizes_chromium_ax_nodes():
     assert tree["nodes"][1]["backend_dom_node_id"] == 17
     assert tree["nodes"][1]["properties"]["focusable"] is True
     assert session.context.cdp.detached is True
+
+
+def test_disclosure_click_falls_back_to_force_for_pointer_intercepting_overlay():
+    class OverlayLocator:
+        def __init__(self):
+            self.calls = []
+
+        async def click(self, *, timeout, force=False):
+            self.calls.append({"timeout": timeout, "force": force})
+            if not force:
+                raise RuntimeError("TimeoutError: dialog intercepts pointer events")
+
+        async def get_attribute(self, name):
+            return "false"
+
+    class OverlayPage:
+        def __init__(self):
+            self.control = OverlayLocator()
+
+        def locator(self, selector):
+            return self.control
+
+        async def wait_for_timeout(self, delay):
+            return None
+
+    session = BrowserSession()
+    page = OverlayPage()
+    session.page = page
+
+    run(session.expand_control("[data-control=dimensions]"))
+
+    assert page.control.calls == [
+        {"timeout": 5_000, "force": False},
+        {"timeout": 5_000, "force": True},
+    ]

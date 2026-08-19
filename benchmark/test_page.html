@@ -15,8 +15,8 @@ h1 { margin: 0 0 5px; font-size: 1.85rem; letter-spacing:-.02em; } h2 { margin: 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 14px 0; box-shadow: 0 5px 18px #0000000b; }
 .settings summary { display:flex; justify-content:space-between; gap:12px; }
 label { display: block; font-weight: 650; margin: 10px 0 5px; }
-input, textarea, button { box-sizing: border-box; font: inherit; border: 1px solid #aeb9cc; border-radius: 8px; padding: 10px 11px; }
-input, textarea { width: 100%; background: Canvas; color: inherit; } textarea { min-height: 100px; resize: vertical; }
+input, textarea, select, button { box-sizing: border-box; font: inherit; border: 1px solid #aeb9cc; border-radius: 8px; padding: 10px 11px; }
+input, textarea, select { width: 100%; background: Canvas; color: inherit; } textarea { min-height: 100px; resize: vertical; }
 input:focus, textarea:focus { outline: 3px solid #2459d633; border-color:var(--accent); }
 button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: white; font-weight: 700; }
 button.secondary { background: transparent; color: inherit; border-color: #aeb9cc; } button:disabled { cursor: wait; opacity: .6; }
@@ -24,6 +24,12 @@ button.secondary { background: transparent; color: inherit; border-color: #aeb9c
 .task-grid { display:grid; grid-template-columns: minmax(0, 1.7fr) minmax(210px, .8fr); gap: 14px; } @media (max-width:720px) { .task-grid { grid-template-columns:1fr; } .hero { display:block; } }
 .checks { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 12px 0 16px; } .checks label { margin: 0; font-weight: 500; }
 .checks input { width: auto; margin-right: 5px; }
+.task-bulk { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.task-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.task-checklist { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:8px; max-height:380px; overflow:auto; padding:8px 0; }
+.task-check { display:flex; gap:8px; align-items:flex-start; margin:0; padding:9px 10px; border:1px solid var(--line); border-radius:9px; font-weight:500; background:#2459d608; }
+.task-check input { width:auto; flex:0 0 auto; margin-top:3px; }
+.task-check small { display:block; color:var(--muted); font-weight:400; overflow-wrap:anywhere; }
 details summary { cursor: pointer; font-weight: 700; } .progress { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px,1fr)); gap: 10px; }
 .arm { border: 1px solid var(--line); border-radius: 10px; padding: 11px; background:#ffffff08; } .arm strong { display: block; margin-bottom: 4px; }
 .status { font-size: .9rem; } .queued { color: var(--muted); } .running { color: #bb6b00; } .done { color: #08753c; } .error { color: #be2435; }
@@ -61,6 +67,13 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
 
 <section class="card">
   <h2>Task</h2>
+  <div class="row"><div><label for="task-select">Saved task (single run)</label><select id="task-select"><option value="">Choose a task or enter one below</option></select></div><button class="secondary small" id="reload-tasks" type="button">Reload tasks</button></div>
+  <div class="task-bulk">
+    <label>Run a task batch</label>
+    <p class="note">Select any demo or coverage tasks. They run one at a time with the settings below; results stay visible together.</p>
+    <div class="task-actions"><button class="secondary small" id="select-all-tasks" type="button">Select all</button><button class="secondary small" id="clear-tasks" type="button">Clear</button><span id="task-count" class="note">0 selected</span></div>
+    <div id="task-checklist" class="task-checklist"></div>
+  </div>
   <div class="task-grid"><div><label for="url">Starting URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div></div>
   <label for="prompt">What should the agent do?</label><textarea id="prompt" required placeholder="Find the first headline and its publication time."></textarea>
   <div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div>
@@ -71,12 +84,13 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
     <label><input id="run-search" type="checkbox" checked> OpenRouter web search</label>
     <label><input id="run-hyperbrowser" type="checkbox"> Hyperbrowser Browser-Use</label>
   </div>
-  <button id="run" type="submit">Run selected comparisons</button>
+  <div class="task-actions"><button id="run" type="submit">Run selected comparisons</button><button id="run-selected" class="secondary" type="button">Run selected tasks</button></div>
   <p id="error"></p>
 </section>
 </form>
 
 <section class="card" id="progress-card" hidden><h2>Progress</h2><div id="progress" class="progress"></div></section>
+<section class="card" id="batch-card" hidden><h2>Task batch</h2><p id="batch-summary" class="note"></p><div id="batch-results" class="results"></div></section>
 <section class="card" id="results-card" hidden><h2>Results</h2><p id="summary"></p><div id="similarity" class="card similarity" hidden></div><div id="results" class="results"></div></section>
 
 <script>
@@ -89,6 +103,53 @@ for (const button of document.querySelectorAll('[data-toggle]')) {
     button.textContent = input.type === 'password' ? 'Show' : 'Hide';
   });
 }
+let savedTasks = [];
+function updateTaskCount() {
+  const count = document.querySelectorAll('#task-checklist input[type=checkbox]:checked').length;
+  $('task-count').textContent = count + ' selected';
+}
+function renderTaskChecklist() {
+  const checklist = $('task-checklist');
+  checklist.replaceChildren(...savedTasks.map((task, index) => {
+    const label = document.createElement('label'); label.className = 'task-check';
+    const input = document.createElement('input'); input.type = 'checkbox'; input.dataset.taskIndex = String(index);
+    input.addEventListener('change', updateTaskCount);
+    const body = document.createElement('span');
+    body.append(document.createTextNode((task.suite || 'task') + ' · ' + task.id));
+    const prompt = document.createElement('small'); prompt.textContent = task.prompt; body.append(prompt);
+    label.append(input, body); return label;
+  }));
+  updateTaskCount();
+}
+async function loadTasks() {
+  const select = $('task-select');
+  try {
+    const response = await fetch('/api/tasks');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'Task list failed');
+    savedTasks = data.tasks || [];
+    select.replaceChildren(new Option('Choose a task or enter one below', ''));
+    for (const task of savedTasks) select.append(new Option((task.suite || 'task') + ' · ' + task.id + ' — ' + task.prompt, task.id));
+    renderTaskChecklist();
+  } catch (error) { $('error').textContent = error.message; }
+}
+$('task-select').addEventListener('change', () => {
+  const task = savedTasks.find(value => value.id === $('task-select').value);
+  if (!task) return;
+  $('url').value = task.url;
+  $('prompt').value = task.prompt;
+});
+$('select-all-tasks').addEventListener('click', () => {
+  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => { input.checked = true; });
+  updateTaskCount();
+});
+$('clear-tasks').addEventListener('click', () => {
+  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => { input.checked = false; });
+  updateTaskCount();
+});
+$('reload-tasks').addEventListener('click', loadTasks);
+loadTasks();
+
 $('load-models').addEventListener('click', async () => {
   const button = $('load-models');
   const key = $('openrouter-key').value.trim();
@@ -163,17 +224,85 @@ function renderResults(job) {
     const details = document.createElement('details'); const detailsSummary = document.createElement('summary'); detailsSummary.textContent = 'Run details'; details.append(detailsSummary); const raw = document.createElement('pre'); raw.textContent = JSON.stringify(result, null, 2); details.append(raw); card.append(details); return card;
   }));
 }
-async function poll(jobId) {
+function requestPayload(task = null) {
+  return {
+    url: (task ? task.url : $('url').value).trim(),
+    prompt: (task ? task.prompt : $('prompt').value).trim(),
+    model: $('model').value.trim(),
+    openrouter_api_key: $('openrouter-key').value.trim(),
+    jina_api_key: $('jina-key').value.trim(),
+    hyperbrowser_api_key: $('hyperbrowser-key').value.trim(),
+    hyperbrowser_model: 'gemini-2.5-flash',
+    petite_server: $('petite-server').value.trim(),
+    max_steps: Number($('max-steps').value),
+    petite: $('run-petite').checked,
+    jina: $('run-jina').checked,
+    web_search: $('run-search').checked,
+    hyperbrowser: $('run-hyperbrowser').checked,
+  };
+}
+async function startJob(payload) {
+  const response = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || 'Could not start run');
+  return data.job_id;
+}
+async function poll(jobId, renderSingle = true) {
   while (true) {
     const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`); const job = await response.json();
-    if (!response.ok) throw new Error(job.detail || 'Job lookup failed'); renderProgress(job); renderResults(job);
-    if (job.status === 'complete') return; await new Promise(resolve => setTimeout(resolve, 600));
+    if (!response.ok) throw new Error(job.detail || 'Job lookup failed');
+    renderProgress(job);
+    if (renderSingle) renderResults(job);
+    if (job.status === 'complete') return job;
+    await new Promise(resolve => setTimeout(resolve, 600));
   }
 }
+function appendBatchResult(task, job) {
+  const wrapper = document.createElement('article'); wrapper.className = 'card result';
+  const heading = document.createElement('h3'); heading.textContent = (task.suite || 'task') + ' · ' + task.id; wrapper.append(heading);
+  const prompt = document.createElement('p'); prompt.className = 'run-meta'; prompt.textContent = task.prompt; wrapper.append(prompt);
+  for (const [name, arm] of Object.entries(job.arms || {})) {
+    const section = document.createElement('div'); section.className = 'arm';
+    const title = document.createElement('strong'); title.textContent = armNames[name] || name; section.append(title);
+    if (arm.status === 'error') {
+      const error = document.createElement('p'); error.className = 'error'; error.textContent = arm.message || 'run failed'; section.append(error);
+    } else {
+      const result = arm.result || {};
+      section.append(metricTable(result, job.model));
+      const answer = document.createElement('pre'); answer.className = 'answer'; answer.textContent = result.answer || '(no answer)'; section.append(answer);
+    }
+    wrapper.append(section);
+  }
+  $('batch-results').append(wrapper);
+}
+$('run-selected').addEventListener('click', async () => {
+  const selected = [...document.querySelectorAll('#task-checklist input[type=checkbox]:checked')]
+    .map(input => savedTasks[Number(input.dataset.taskIndex)]).filter(Boolean);
+  if (!selected.length) { $('error').textContent = 'Select at least one task first.'; return; }
+  if (!$('openrouter-key').value.trim()) { $('error').textContent = 'Enter an OpenRouter key first.'; return; }
+  if (!$('run-petite').checked && !$('run-jina').checked && !$('run-search').checked && !$('run-hyperbrowser').checked) {
+    $('error').textContent = 'Select at least one comparison.'; return;
+  }
+  const button = $('run-selected'); button.disabled = true; $('run').disabled = true; $('error').textContent = '';
+  $('batch-card').hidden = false; $('batch-results').replaceChildren(); $('batch-summary').textContent = `0/${selected.length} tasks complete`;
+  $('results-card').hidden = true;
+  let completed = 0;
+  try {
+    for (const task of selected) {
+      $('batch-summary').textContent = `Running ${completed + 1}/${selected.length}: ${task.id}`;
+      const job = await poll(await startJob(requestPayload(task)), false);
+      appendBatchResult(task, job);
+      completed += 1;
+      $('batch-summary').textContent = `${completed}/${selected.length} tasks complete`;
+    }
+  } catch (error) {
+    $('error').textContent = error.message;
+    $('batch-summary').textContent = `${completed}/${selected.length} tasks complete; batch stopped`;
+  } finally { button.disabled = false; $('run').disabled = false; }
+});
 $('run-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = $('run'); button.disabled = true; $('error').textContent = ''; $('results-card').hidden = true;
-  const payload = {url:$('url').value.trim(), prompt:$('prompt').value.trim(), model:$('model').value.trim(), openrouter_api_key:$('openrouter-key').value.trim(), jina_api_key:$('jina-key').value.trim(), hyperbrowser_api_key:$('hyperbrowser-key').value.trim(), hyperbrowser_model:'gemini-2.5-flash', petite_server:$('petite-server').value.trim(), max_steps:Number($('max-steps').value), petite:$('run-petite').checked, jina:$('run-jina').checked, web_search:$('run-search').checked, hyperbrowser:$('run-hyperbrowser').checked};
-  try { const response = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not start run'); await poll(data.job_id); }
+  try { await poll(await startJob(requestPayload()), true); }
   catch (error) { $('error').textContent = error.message; }
   finally { button.disabled = false; }
 });

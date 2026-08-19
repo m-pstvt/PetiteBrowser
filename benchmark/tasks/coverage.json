@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "description": "Curated cross-site coverage tasks for Petite Browser. Dynamic newsroom, commerce, and government answers are intentionally marked for manual review.",
+  "tasks": [
+    {
+      "id": "bbc-england-headlines",
+      "url": "https://www.bbc.co.uk/news/england",
+      "prompt": "List the first five visible England news headlines, including a location or timestamp when shown. Use only BBC England.",
+      "tags": ["bbc", "news", "repeating-block", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that five current England headlines are listed, with nearby metadata kept with each headline and no unrelated footer/menu links presented as stories."
+      }
+    },
+    {
+      "id": "aljazeera-documentary",
+      "url": "https://www.aljazeera.com",
+      "prompt": "Open the Video section, then Documentary if available. List the first three visible documentary titles and their short descriptions. Use only Al Jazeera.",
+      "tags": ["aljazeera", "navigation", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that the agent uses the site's navigation/search and returns documentary cards rather than only the homepage navigation."
+      }
+    },
+    {
+      "id": "tmdb-breaking-bad",
+      "url": "https://www.themoviedb.org/tv/1399-breaking-bad",
+      "prompt": "How many seasons and episodes does Breaking Bad have? Use only this TMDB page.",
+      "tags": ["themoviedb", "stable", "facts", "detail-page"],
+      "rubric": {
+        "facts": [
+          {"id": "seasons", "any": ["5 seasons", "5 season"], "weight": 0.5},
+          {"id": "episodes", "any": ["62 episodes", "62 episode"], "weight": 0.5}
+        ]
+      }
+    },
+    {
+      "id": "tmdb-trending-movies",
+      "url": "https://www.themoviedb.org",
+      "prompt": "Open the Trending section and list the first five trending movie titles currently shown. Use only The Movie Database.",
+      "tags": ["themoviedb", "navigation", "repeating-block", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that five movie cards are returned and that titles are not merged into one row."
+      }
+    },
+    {
+      "id": "dunelm-coffee-table-results",
+      "url": "https://www.dunelm.com/search?q=coffee+table",
+      "prompt": "List the first five visible coffee-table products with their displayed current prices. Keep each product and price together. Use only Dunelm.",
+      "tags": ["dunelm", "commerce", "search", "repeating-block", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that product names, prices, and links remain grouped per card; common promotional text should not replace product identity."
+      }
+    },
+    {
+      "id": "dunelm-fulton-details",
+      "url": "https://www.dunelm.com/product/fulton-set-of-2-coffee-tables-1000117131?defaultSkuId=30569979",
+      "prompt": "Give the Fulton coffee table product name, current price, and the dimensions shown in the Dimensions section. Expand the Dimensions control if needed. Use only Dunelm.",
+      "tags": ["dunelm", "commerce", "accordion", "detail-page", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that the product heading, price, and expanded Dimensions content are attached to the same product hierarchy."
+      }
+    },
+    {
+      "id": "eoir-featured-news",
+      "url": "https://www.justice.gov/eoir",
+      "prompt": "List the four featured EOIR news headlines visible in the main content area, if present. Use only justice.gov/eoir.",
+      "tags": ["justice", "government", "carousel", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that all four carousel headlines are exposed as separate linked items, not collapsed into one item or treated as controls."
+      }
+    },
+    {
+      "id": "ace-shop-by-category",
+      "url": "https://www.acehardware.com",
+      "prompt": "List the first five visible Shop by Category labels on the Ace Hardware homepage. Use only Ace Hardware.",
+      "tags": ["acehardware", "commerce", "carousel", "repeating-block", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that category cards are separate items and that image-only cards use useful alt text or linked labels when available."
+      }
+    },
+    {
+      "id": "california-topics",
+      "url": "https://www.ca.gov/topics/",
+      "prompt": "List the first five visible service or topic headings on the California government topics page. Use only ca.gov.",
+      "tags": ["government", "ca.gov", "navigation", "stable-ish", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that top routes/menu links are separated from the page's topic headings and that labels are preserved."
+      }
+    },
+    {
+      "id": "noths-photo-frame",
+      "url": "https://www.notonthehighstreet.com/mijmoj/product/personalised-solid-oak-hinged-photo-frame",
+      "prompt": "Give the product name, starting price, and overall product rating shown on this page. Use only Not On The High Street.",
+      "tags": ["noths", "commerce", "detail-page", "stable-ish"],
+      "rubric": {
+        "facts": [
+          {"id": "product", "any": ["Personalised Solid Oak Hinged Photo Frame"], "weight": 0.4},
+          {"id": "price", "any": ["£37", "37"], "weight": 0.3},
+          {"id": "rating", "any": ["5/5", "5 out of 5", "5 out of 5"], "weight": 0.3}
+        ]
+      }
+    },
+    {
+      "id": "alberta-open-government",
+      "url": "https://www.alberta.ca",
+      "prompt": "Use Alberta.ca site search for Open Government program. Open that result and list the visible portal options with their descriptions. Use only Alberta.ca; do not follow links to open.alberta.ca.",
+      "tags": ["government", "site-search", "navigation", "dynamic", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that site search is used and the result page's portal options remain grouped with their descriptions."
+      }
+    },
+    {
+      "id": "bbc-good-food-recipe",
+      "url": "https://www.bbcgoodfood.com/recipes/collection/pancake-recipes",
+      "prompt": "List the first five recipe titles visible on this BBC Good Food collection page. Use only BBC Good Food.",
+      "tags": ["bbc-good-food", "recipe", "repeating-block", "manual"],
+      "rubric": {
+        "mode": "manual",
+        "notes": "Check that recipe cards are separated and their titles are not replaced by image-only or shared template text."
+      }
+    }
+  ]
+}

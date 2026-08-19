@@ -77,7 +77,7 @@ def _get_complete_text(endpoint: str, text_id: str, page_output: str, *, headers
 
 
 async def _prompt() -> str:
-    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, ax/axtree, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
+    return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, ax <query>/axtree-search, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
 async def browse(url: str, server: str, diagnostic_format: str | None = None) -> None:
@@ -121,12 +121,17 @@ async def browse(url: str, server: str, diagnostic_format: str | None = None) ->
             except RuntimeError as error:
                 print(error, flush=True)
             return
-        if selection in {"ax", "axtree"}:
-            print("Reading AXTree through the API…", flush=True)
+        ax_search = re.fullmatch(r"ax(?:\s+(.+))?|axtree-search\s+(.+)", raw_selection, re.IGNORECASE)
+        if ax_search:
+            query = next((value for value in ax_search.groups() if value), "").strip()
+            if not query:
+                print("Use ax <query> to search accessibility labels; full AXTree is diagnostic-only via tools/menu.py --axtree.", flush=True)
+                continue
+            print(f"Searching AXTree for {query!r} through the API…", flush=True)
             try:
                 output, headers = await asyncio.to_thread(
                     _get,
-                    f"{prefix}/pages/{page_id}/axtree?max_nodes=2000",
+                    f"{prefix}/pages/{page_id}/axtree/search?{urlencode({'query': query, 'limit': 20})}",
                     headers={"X-Session-Id": session_id},
                 )
             except RuntimeError as error:

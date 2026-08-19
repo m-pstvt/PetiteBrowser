@@ -107,6 +107,44 @@ Search may return cached/indexed excerpts, so it is not a fair live-page
 comparison. OpenRouter and NVIDIA use different slugs for Mistral Medium 3.5:
 OpenRouter's is `mistralai/mistral-medium-3-5`.
 
+## Reproducible demo tasks
+
+The saved task manifest is `benchmark/tasks/demo.json`. It contains stable and dynamic read-only tasks with deterministic fact rubrics; answers do not need to match an exact sentence. Dynamic checks, such as the next GOV.UK bank holiday, are calculated at evaluation time. Run a batch against Petite Browser with:
+
+```bash
+export OPENROUTER_API_KEY='your-key'
+.venv/bin/python benchmark/batch.py \
+  --arms petite \
+  --model 'openrouter/auto'
+```
+
+Select tasks or comparison arms explicitly:
+
+```bash
+.venv/bin/python benchmark/batch.py \
+  --ids stonehenge-facts ffmpeg-synopsis \
+  --arms petite jina web_search \
+  --output-dir benchmark/task-runs/demo-01
+```
+
+Each task gets a JSON result containing the answer, tool trace, usage, deterministic rubric score, and errors. `--resume` skips task files already present. The default judge is deterministic; add `--llm-judge` and optionally `--judge-model` only when you want a separate model-based opinion. LLM-judge usage and cost are recorded separately and never replace the deterministic score.
+
+The dashboard at `/` loads both the demo and cross-site coverage manifests. Use the saved-task dropdown for a single run, or select multiple tasks with the checklist and run them sequentially; use `benchmark/batch.py` for repeatable CLI batches.
+
+The broader cross-site manifest is `benchmark/tasks/coverage.json`. It covers
+BBC, Al Jazeera, TMDB, Dunelm, government sites, Ace Hardware, NOTHS, and BBC
+Good Food. Live or changing tasks use manual review rubrics.
+
+Rescore an existing batch without rerunning it. By default this prints a compact task/model/tools/cost/output/score table:
+
+```bash
+.venv/bin/python benchmark/evaluate.py \
+  benchmark/task-runs/20260818T135030Z \
+  --tasks benchmark/tasks/demo.json
+```
+
+Use `--summary` for aggregate pass/score/token totals. Use `--llm-judge` only when you explicitly want a model-based second opinion; it makes new OpenRouter calls.
+
 ## Local comparison page
 
 Start the API first, then start the dashboard:

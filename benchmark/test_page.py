@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -34,8 +34,11 @@ from benchmark.compare import (  # noqa: E402
     run_agent,
 )
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
+from benchmark.task_eval import load_tasks  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
+TASKS_PATH = ROOT / "benchmark" / "tasks" / "demo.json"
+COVERAGE_TASKS_PATH = ROOT / "benchmark" / "tasks" / "coverage.json"
 BROWSE_PAGE = (ROOT / "benchmark" / "browse_page.html").read_text(encoding="utf-8")
 DEFAULT_PETITE_SERVER = os.environ.get("PETITE_SERVER", "http://127.0.0.1:8000")
 # PETITE_SERVER is used by dashboard workers inside Docker. The interactive
@@ -530,6 +533,20 @@ async def index() -> HTMLResponse:
 @app.get("/browse", response_class=HTMLResponse)
 async def browse() -> HTMLResponse:
     return HTMLResponse(BROWSE_PAGE)
+
+
+@app.get("/api/tasks")
+async def tasks() -> dict[str, Any]:
+    try:
+        values: list[dict[str, Any]] = []
+        for suite, path in (("demo", TASKS_PATH), ("coverage", COVERAGE_TASKS_PATH)):
+            for task in load_tasks(path):
+                task = {**task, "suite": suite}
+                task["prompt"] = str(task["prompt"]).replace("{SystemDate}", date.today().isoformat())
+                values.append(task)
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"could not load task list: {error}") from error
+    return {"tasks": values}
 
 
 @app.post("/api/models")

@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "description": "Small, reproducible read-only demo tasks for Petite Browser comparisons.",
+  "tasks": [
+    {
+      "id": "stonehenge-facts",
+      "url": "https://en.wikipedia.org/wiki/Stonehenge",
+      "prompt": "Quote the exact value shown beside 'Official name' and state where the site is located. Use only this page.",
+      "tags": [
+        "wiki",
+        "stable",
+        "facts"
+      ],
+      "rubric": {
+        "facts": [
+          {
+            "id": "official_name",
+            "any": [
+              "Stonehenge, the Avenue, and Three Barrows adjacent to the Avenue forming part of a round barrow cemetery on Countess Farm"
+            ],
+            "weight": 0.5
+          },
+          {
+            "id": "location",
+            "any": [
+              "Wiltshire",
+              "Salisbury Plain"
+            ],
+            "weight": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "inspector-teeth-government",
+      "url": "https://en.wikipedia.org/wiki/The_Inspector%27s_Teeth",
+      "prompt": "What government leads Earth, and who is described as leading it? Give both the government and the leadership group. Use only this page.",
+      "tags": [
+        "wiki",
+        "stable",
+        "facts"
+      ],
+      "rubric": {
+        "facts": [
+          {
+            "id": "government",
+            "any": [
+              "World Federation"
+            ],
+            "weight": 0.6
+          },
+          {
+            "id": "leadership",
+            "any": [
+              "Brazilians",
+              "Brazilian"
+            ],
+            "weight": 0.4
+          }
+        ]
+      }
+    },
+    {
+      "id": "salman-khan-profile",
+      "url": "https://en.wikipedia.org/wiki/Salman_Khan",
+      "prompt": "From the quick facts and opening text, give Salman Khan's birth date, birthplace, and occupations. Use only this page.",
+      "tags": [
+        "wiki",
+        "stable",
+        "profile"
+      ],
+      "rubric": {
+        "facts": [
+          {
+            "id": "birth_date",
+            "any": [
+              "27 December 1965",
+              "December 27, 1965"
+            ],
+            "weight": 0.34
+          },
+          {
+            "id": "birthplace",
+            "any": [
+              "Indore",
+              "Madhya Pradesh"
+            ],
+            "weight": 0.33
+          },
+          {
+            "id": "occupation",
+            "any": [
+              "actor",
+              "film producer",
+              "television presenter"
+            ],
+            "weight": 0.33
+          }
+        ]
+      }
+    },
+    {
+      "id": "ffmpeg-synopsis",
+      "url": "https://manpages.org/ffmpeg",
+      "prompt": "What is the ffmpeg command synopsis shown on this page? Use only this page.",
+      "tags": [
+        "reference",
+        "stable",
+        "technical"
+      ],
+      "rubric": {
+        "facts": [
+          {
+            "id": "command",
+            "any": [
+              "ffmpeg"
+            ],
+            "weight": 0.4
+          },
+          {
+            "id": "input_options",
+            "any": [
+              "input_file_options",
+              "input file options"
+            ],
+            "weight": 0.3
+          },
+          {
+            "id": "output_options",
+            "any": [
+              "output_file_options",
+              "output file options"
+            ],
+            "weight": 0.3
+          }
+        ]
+      }
+    },
+    {
+      "id": "birmingham-profile",
+      "url": "https://en.wikipedia.org/wiki/Birmingham",
+      "prompt": "From the page's quick facts, give Birmingham's country and region, and name two historical periods covered by the article. Use only this page.",
+      "tags": [
+        "wiki",
+        "stable",
+        "profile"
+      ],
+      "rubric": {
+        "facts": [
+          {
+            "id": "country",
+            "any": [
+              "England",
+              "United Kingdom"
+            ],
+            "weight": 0.3
+          },
+          {
+            "id": "region",
+            "any": [
+              "West Midlands"
+            ],
+            "weight": 0.3
+          },
+          {
+            "id": "period_1",
+            "any": [
+              "Industrial Revolution",
+              "medieval",
+              "Victorian"
+            ],
+            "weight": 0.2
+          },
+          {
+            "id": "period_2",
+            "any": [
+              "20th century",
+              "early modern",
+              "Regency"
+            ],
+            "weight": 0.2
+          }
+        ]
+      }
+    },
+    {
+      "id": "govuk-next-bank-holiday",
+      "url": "https://www.gov.uk/bank-holidays",
+      "prompt": "Assume today is {SystemDate}. What is the next bank holiday in England and Wales after that date? Give the exact holiday name and date shown on GOV.UK.",
+      "tags": [
+        "gov.uk",
+        "dynamic",
+        "date"
+      ],
+      "rubric": {
+        "uk_next_bank_holiday": {
+          "region": "England and Wales"
+        }
+      }
+    }
+  ]
+}
