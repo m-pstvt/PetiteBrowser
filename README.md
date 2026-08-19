@@ -27,18 +27,19 @@ Five stable read-only tasks were run with the same prompts and pages. The
 current snapshot shows that Petite Browser preserved task accuracy while using
 26–55% fewer model tokens than the Jina Reader arm for the same model.
 
-| Arm / model | Correct | Model tokens | Model cost |
+| Arm / model | Correct | Model tokens | Model cost (¢) |
 |---|---:|---:|---:|
-| Petite / `openai/gpt-5.6-luna` | 5/5 (100%) | 60,027 | $0.009940 |
-| Jina / `openai/gpt-5.6-luna` | 4/5 (96%) | 133,783 | $0.033773 |
-| Petite / `~google/gemini-flash-latest` | 5/5 (100%) | 111,111 | $0.044641 |
-| Jina / `~google/gemini-flash-latest` | 5/5 (100%) | 150,958 | $0.075013 |
-| Petite / `z-ai/glm-5.3` | 5/5 (100%) | 81,801 | $0.057929 |
-| Jina / `z-ai/glm-5.3` | 5/5 (100%) | 136,345 | $0.191975 |
-| Hyperbrowser / managed model | 5/5 (100%) | unreported | ~$0.003382* |
+| Petite / `openai/gpt-5.6-luna` | 5/5 (100%) | 60,027 | 0.99¢ |
+| Jina / `openai/gpt-5.6-luna` | 4/5 (96%) | 133,783 | 3.38¢ |
+| Petite / `~google/gemini-flash-latest` | 5/5 (100%) | 111,111 | 4.46¢ |
+| Jina / `~google/gemini-flash-latest` | 5/5 (100%) | 150,958 | 7.50¢ |
+| Petite / `z-ai/glm-5.3` | 5/5 (100%) | 81,801 | 5.79¢ |
+| Jina / `z-ai/glm-5.3` | 5/5 (100%) | 136,345 | 19.20¢ |
+| Hyperbrowser / managed model | 5/5 (100%) | unreported | ~24.34¢* |
 
 *Hyperbrowser reports session credits rather than model tokens; the amount is
-an adapter estimate from the billing snapshot, not an account invoice. These
+an adapter estimate from the billing snapshot, not an account invoice. Costs
+are shown in cents, rounded to two decimal places. These
 are illustrative local measurements, not a guarantee for every site or model.
 See the [benchmark instructions](benchmark/README.md#three-model-three-arm-comparison)
 for methodology and rerun commands.

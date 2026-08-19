@@ -169,10 +169,11 @@ default matrix is:
 | Hyperbrowser | — | — | — | 5 tasks, one run |
 
 The six controlled cells use the same task, model, and OpenRouter key. The
-Hyperbrowser column is a provider-managed baseline. Its API exposes credits used,
-which the adapter converts to a provider-cost estimate; managed-model tokens
-are not exposed and the estimate should be checked against the Hyperbrowser
-dashboard. Set the provider keys first:
+Hyperbrowser column is a provider-managed baseline. Its API exposes browser
+session credits, while managed Browser-Use agents also consume per-step
+credits. The adapter combines both into a provider-cost estimate; managed-model
+tokens are not exposed and the estimate should be checked against the
+Hyperbrowser dashboard. Set the provider keys first:
 
 ```bash
 export OPENROUTER_API_KEY='your-openrouter-key'
@@ -215,9 +216,10 @@ run logs into the public README.
 ### Hyperbrowser billing snapshot
 
 Hyperbrowser does not expose managed-agent token usage through the session
-endpoint, but it does return `creditsUsed`. To fetch billing details for the
-Hyperbrowser sessions recorded by a local batch and generate a README-ready
-section:
+endpoint, but it does return `creditsUsed`. Managed Browser-Use execution is
+also billed at 20 credits per agent step. The collector includes both costs.
+To fetch billing details for the Hyperbrowser sessions recorded by a local
+batch and generate a README-ready section:
 
 ```bash
 export HYPERBROWSER_API_KEY='your-hyperbrowser-key'
@@ -228,8 +230,8 @@ export HYPERBROWSER_API_KEY='your-hyperbrowser-key'
 The script writes `billing.json` and `billing.md` beside the run results. By
 default it filters to today; use `--all` to include every session in the
 folder. The USD figure is a configurable estimate based on
-`HYPERBROWSER_CREDIT_USD` (default `$0.001` per credit), not an account-wide
-invoice. Check the Hyperbrowser dashboard before publishing the amount. If `billing.json` exists, the matrix
+`HYPERBROWSER_CREDIT_USD` (default `$0.001` per credit) and
+`HYPERBROWSER_AGENT_STEP_CREDITS` (default `20`), not an account-wide invoice. Check the Hyperbrowser dashboard before publishing the amount. If `billing.json` exists, the matrix
 report uses its final session values instead of provisional values captured
 while the task was finishing.
 

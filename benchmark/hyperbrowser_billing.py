@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUN_DIR = ROOT / "benchmark/task-runs/comparison-01/hyperbrowser-managed"
 DEFAULT_RATE = 0.001
+DEFAULT_AGENT_STEP_CREDITS = 20.0
 
 
 def _request(path: str, api_key: str, timeout: int) -> tuple[int, Any]:
@@ -75,6 +76,7 @@ def _sessions(run_dir: Path, requested_date: str | None) -> list[dict[str, Any]]
             "source_file": str(path),
             "timestamp": payload.get("timestamp"),
             "session_id": session_id,
+            "agent_steps": int(result.get("hyperbrowser_steps") or 0),
         })
     return sessions
 
@@ -94,11 +96,12 @@ def _markdown(report: dict[str, Any]) -> str:
         f"Sessions found: **{report['sessions_found']}**; fetched: **{report['sessions_fetched']}**",
         "",
         "Hyperbrowser exposes session `creditsUsed`, not managed-model token usage. "
-        f"The local estimate uses `${report['credit_rate_usd']:.6f}` per credit; verify the final amount in the Hyperbrowser dashboard. "
+        f"The local estimate uses `${report['credit_rate_usd']:.6f}` per credit and "
+        f"`{report['agent_step_credits']:.2f}` credits per managed Browser-Use step; verify the final amount in the Hyperbrowser dashboard. "
         "This is session-level benchmark usage, not an account-wide invoice.",
         "",
-        "| Task | Session | Status | Credits used | Estimated cost |",
-        "|---|---|---:|---:|---:|",
+        "| Task | Session | Status | Steps | Session credits | Agent credits | Estimated cost |",
+        "|---|---|---:|---:|---:|---:|---:|",
     ]
     for item in report["sessions"]:
         credits = item.get("credits_used")
@@ -107,11 +110,15 @@ def _markdown(report: dict[str, Any]) -> str:
             str(item["task_id"]),
             str(item["session_id"]),
             str(item["http_status"]),
+            str(item.get("agent_steps") or 0),
             "—" if credits is None else f"{credits:.6f}",
+            f"{item.get('agent_credits', 0):.6f}",
             "—" if estimate is None else f"${estimate:.6f}",
         ]) + " |")
     lines.extend([
         "",
+        f"**Session credits:** {report['total_session_credits']:.6f}" if report["total_session_credits"] is not None else "**Session credits:** —",
+        f"**Agent-step credits:** {report['total_agent_credits']:.6f}",
         f"**Total credits:** {report['total_credits']:.6f}" if report["total_credits"] is not None else "**Total credits:** —",
         f"**Estimated provider cost:** ${report['estimated_cost_usd']:.6f}" if report["estimated_cost_usd"] is not None else "**Estimated provider cost:** —",
     ])
@@ -126,6 +133,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="JSON output path (default: <run-dir>/billing.json)")
     parser.add_argument("--markdown", type=Path, help="Markdown output path (default: <run-dir>/billing.md)")
     parser.add_argument("--credit-rate-usd", type=float, default=float(os.environ.get("HYPERBROWSER_CREDIT_USD", DEFAULT_RATE)), help="USD estimate per Hyperbrowser credit")
+    parser.add_argument("--agent-step-credits", type=float, default=float(os.environ.get("HYPERBROWSER_AGENT_STEP_CREDITS", DEFAULT_AGENT_STEP_CREDITS)), help="Credits charged per managed Browser-Use step")
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
     api_key = os.environ.get("HYPERBROWSER_API_KEY", "").strip()
@@ -133,8 +141,8 @@ def main() -> int:
         parser.error("set HYPERBROWSER_API_KEY in the environment")
     if not args.run_dir.is_dir():
         parser.error(f"run directory does not exist: {args.run_dir}")
-    if args.credit_rate_usd < 0:
-        parser.error("--credit-rate-usd cannot be negative")
+    if args.credit_rate_usd < 0 or args.agent_step_credits < 0:
+        parser.error("credit rates cannot be negative")
 
     date_filter = None if args.all else args.date
     sessions = _sessions(args.run_dir, date_filter)
@@ -142,15 +150,21 @@ def main() -> int:
     for item in sessions:
         status, body = _request(f"session/{item['session_id']}", api_key, args.timeout)
         credits = _number(body.get("creditsUsed")) if isinstance(body, dict) else None
+        agent_credits = float(item.get("agent_steps") or 0) * args.agent_step_credits
+        total_credits = None if credits is None else credits + agent_credits
         records.append({
             **item,
             "http_status": status,
             "credits_used": credits,
-            "estimated_cost_usd": None if credits is None else credits * args.credit_rate_usd,
+            "agent_credits": agent_credits,
+            "total_credits": total_credits,
+            "estimated_cost_usd": None if total_credits is None else total_credits * args.credit_rate_usd,
             "billing_response": body,
         })
-    credit_values = [item["credits_used"] for item in records if item["credits_used"] is not None]
-    total_credits = sum(credit_values) if credit_values else None
+    session_values = [item["credits_used"] for item in records if item["credits_used"] is not None]
+    total_session_credits = sum(session_values) if session_values else None
+    total_agent_credits = sum(item["agent_credits"] for item in records)
+    total_credits = None if total_session_credits is None else total_session_credits + total_agent_credits
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "date": date_filter or "all",
@@ -158,10 +172,13 @@ def main() -> int:
         "sessions_found": len(sessions),
         "sessions_fetched": sum(1 for item in records if item["http_status"] == 200),
         "credit_rate_usd": args.credit_rate_usd,
+        "agent_step_credits": args.agent_step_credits,
+        "total_session_credits": total_session_credits,
+        "total_agent_credits": total_agent_credits,
         "total_credits": total_credits,
         "estimated_cost_usd": None if total_credits is None else total_credits * args.credit_rate_usd,
         "sessions": records,
-        "note": "Session-level creditsUsed snapshot; managed-model token usage and account-wide invoice are not exposed by this endpoint.",
+        "note": "Session-level creditsUsed plus managed Browser-Use step credits; managed-model token usage and account-wide invoice are not exposed by this endpoint.",
     }
     output = args.output or args.run_dir / "billing.json"
     markdown_path = args.markdown or args.run_dir / "billing.md"

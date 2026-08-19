@@ -400,10 +400,13 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
         credits = billing.get("creditsUsed")
         credits_number: float | None = None
         cost_usd: float | None = None
+        credit_rate = float(os.environ.get("HYPERBROWSER_CREDIT_USD", "0.001"))
+        agent_step_credits = float(os.environ.get("HYPERBROWSER_AGENT_STEP_CREDITS", "20"))
+        agent_credits = len(steps) * agent_step_credits
         if credits is not None:
             try:
                 credits_number = float(credits)
-                cost_usd = credits_number * 0.001
+                cost_usd = (credits_number + agent_credits) * credit_rate
             except (TypeError, ValueError):
                 credits_number = None
 
@@ -424,9 +427,12 @@ def _hyperbrowser_arm(request: RunRequest, status: Callable[[str], None]) -> dic
             "hyperbrowser_session_id": session_id,
             "hyperbrowser_steps": len(steps),
             "hyperbrowser_credits": credits_number,
+            "hyperbrowser_agent_credits": agent_credits,
+            "hyperbrowser_credit_rate_usd": credit_rate,
+            "hyperbrowser_agent_step_credits": agent_step_credits,
             "hyperbrowser_cost_usd": cost_usd,
             "hyperbrowser_live_url": started_task.get("liveUrl"),
-            "hyperbrowser_note": "Managed agent token usage is unreported; provider cost comes from session creditsUsed.",
+            "hyperbrowser_note": "Managed-agent tokens are unreported; estimate includes session creditsUsed plus managed Browser-Use step credits.",
             "elapsed_seconds": round(time.monotonic() - started, 3),
         }
         return result_payload
