@@ -52,13 +52,18 @@ class SiteSearchInput(BaseModel):
 
 
 def create_app() -> FastAPI:
-    v2_service = V2SessionService()
+    # Keep V2 as a clean subtree-rendering baseline. V3 uses the same
+    # browser/session machinery with the bounded PPG enabled.
+    v2_service = V2SessionService(graph_enabled=False)
+    v3_service = V2SessionService(graph_enabled=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.v2_session_service = v2_service
+        app.state.v3_session_service = v3_service
         yield
         await v2_service.close_all()
+        await v3_service.close_all()
 
     app = FastAPI(title="Petite Browser", version="0.2.0", lifespan=lifespan)
     # The optional local dashboard runs on a different port (normally 8090).
@@ -375,6 +380,180 @@ def create_app() -> FastAPI:
     @app.delete("/v2/sessions/{session_id}", response_class=PlainTextResponse)
     async def v2_delete(session_id: str, request: Request):
         await request.app.state.v2_session_service.delete(session_id)
+        return PlainTextResponse(f"[session:{session_id}] closed\n", media_type="text/markdown")
+
+
+    # Experimental V3 façade. It deliberately reuses the V2 Markdown/action
+    # protocol so clients can compare engines without learning new handles.
+    @app.post("/v3/sessions", response_class=PlainTextResponse, status_code=201)
+    async def v3_create_session(payload: CreateSessionInput, request: Request):
+        try:
+            viewport = Viewport(**payload.viewport.model_dump()) if payload.viewport else None
+            session, markdown = await request.app.state.v3_session_service.create(url=payload.url, viewport=viewport)
+            return PlainTextResponse(markdown, media_type="text/markdown", status_code=201, headers=v2_headers(session))
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except Exception as error:
+            raise HTTPException(status_code=503, detail="[error:UPSTREAM_UNAVAILABLE]") from error
+
+    @app.get("/v3/pages/{page_id}", response_class=PlainTextResponse)
+    async def v3_get_page(page_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            return PlainTextResponse(request.app.state.v3_session_service._markdown(session), media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v3/pages/{page_id}/projection", response_class=PlainTextResponse)
+    async def v3_projection(page_id: str, request: Request, max_items: int = 12, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.projection(x_session_id, page_id, max_items=max(1, min(max_items, 50)))
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v3/pages/{page_id}/source")
+    async def v3_source(page_id: str, request: Request, format: str = "md", x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            content, media_type = await request.app.state.v3_session_service.diagnostic_source(
+                x_session_id, page_id, format=format.casefold()
+            )
+            return Response(content=content, media_type=media_type, headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SOURCE_FORMAT]") from error
+
+    @app.get("/v3/pages/{page_id}/navigation/{navigation_id}", response_class=PlainTextResponse)
+    async def v3_navigation(page_id: str, navigation_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.navigation(x_session_id, page_id, navigation_id)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.get("/v3/pages/{page_id}/expand/{handle_id}", response_class=PlainTextResponse)
+    async def v3_expand(page_id: str, handle_id: str, request: Request, offset: int = 0, limit: int = 10, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.expand(x_session_id, page_id, handle_id, offset=offset, limit=limit)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.post("/v3/pages/{page_id}/items", response_class=PlainTextResponse)
+    async def v3_items(page_id: str, payload: ItemQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.items(x_session_id, page_id, payload.ids)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_ITEM_REQUEST]") from error
+
+    @app.get("/v3/pages/{page_id}/text/{text_id}", response_class=PlainTextResponse)
+    async def v3_text(page_id: str, text_id: str, request: Request, start_word: int = 0, word_count: int = 100, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.text_range(x_session_id, page_id, text_id, start_word=start_word, word_count=word_count)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.post("/v3/pages/{page_id}/resolve", response_class=PlainTextResponse)
+    async def v3_resolve(page_id: str, payload: ResolveQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.resolve(x_session_id, page_id, payload.ids)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_RESOLVE_REQUEST]") from error
+
+    @app.post("/v3/pages/{page_id}/search/{search_id}", response_class=PlainTextResponse)
+    async def v3_site_search(page_id: str, search_id: str, payload: SiteSearchInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session, markdown = await request.app.state.v3_session_service.site_search(x_session_id, page_id, search_id, payload.query)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except V2SearchUnavailableError as error:
+            code = str(error.args[0]) if error.args else "SEARCH_UNAVAILABLE"
+            status = 502 if code == "SEARCH_NO_RESULT_CHANGE" else 409
+            raise HTTPException(status_code=status, detail=f"[error:{code}]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SEARCH_QUERY]") from error
+
+    @app.get("/v3/pages/{page_id}/search", response_class=PlainTextResponse)
+    async def v3_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.text_search(x_session_id, page_id, query)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="[error:INVALID_SEARCH_QUERY]") from error
+
+    @app.get("/v3/pages/{page_id}/media/{media_id}", response_class=PlainTextResponse)
+    async def v3_media(page_id: str, media_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            markdown = await request.app.state.v3_session_service.media_detail(x_session_id, page_id, media_id)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+
+    @app.post("/v3/pages/{page_id}/controls/{control_id}/expand", response_class=PlainTextResponse)
+    async def v3_expand_control(page_id: str, control_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session, markdown = await request.app.state.v3_session_service.expand_control(x_session_id, page_id, control_id)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:UNAVAILABLE_ACTION]") from error
+
+    @app.post("/v3/pages/{page_id}/links/{link_id}/follow", response_class=PlainTextResponse)
+    async def v3_follow(page_id: str, link_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session, markdown = await request.app.state.v3_session_service.follow(x_session_id, page_id, link_id)
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.delete("/v3/sessions/{session_id}", response_class=PlainTextResponse)
+    async def v3_delete(session_id: str, request: Request):
+        await request.app.state.v3_session_service.delete(session_id)
         return PlainTextResponse(f"[session:{session_id}] closed\n", media_type="text/markdown")
 
     return app

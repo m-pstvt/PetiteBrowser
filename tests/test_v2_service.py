@@ -5,6 +5,7 @@ import re
 import pytest
 
 from petite_browser.v2_service import V2SessionService, _factor_repeated_phrases
+from petite_browser.v3_graph import annotate_geometry, build_page_graph
 
 
 def run(awaitable):
@@ -108,6 +109,9 @@ def test_v2_service_creates_markdown_without_ocr():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, output = run(service.create(url="https://example.test"))
 
+    assert session.page.page_graph is not None
+    assert session.page.page_graph.count == 4
+    assert session.page.page_graph.roots == ["v1"]
     assert "Repeated items [block; items:4; fields:image,text,price]" in output
     assert "Lamp" in output
     assert "  - Dimensions [b1]" in output
@@ -283,6 +287,39 @@ def test_v2_service_projection_uses_rendered_geometry_and_shortens_text():
     assert "# Products" in output
     assert "Repeated items" in output
     assert "Lamp" in output
+    run(service.close_all())
+
+
+def test_v2_projection_uses_ppg_collection_when_browser_repeat_metadata_is_absent():
+    service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
+    session, _ = run(service.create(url="https://example.test"))
+
+    def card(index: int) -> dict:
+        x = index * 260
+        return {
+            "tag": "article", "sourceTag": "article", "label": "", "text": "",
+            "state": "visible", "rect": [x, 0, 240, 180], "children": [
+                {"tag": "h2", "sourceTag": "h2", "label": "", "text": f"Product {index}",
+                 "state": "visible", "rect": [x, 0, 180, 28], "children": []},
+                {"tag": "p", "sourceTag": "p", "label": "", "text": f"£{index + 10}",
+                 "state": "visible", "rect": [x, 36, 60, 20], "children": []},
+            ],
+        }
+
+    geometry = {
+        "tag": "main", "sourceTag": "main", "label": "", "text": "",
+        "state": "visible", "rect": [0, 0, 780, 180],
+        "children": [card(index) for index in range(3)],
+    }
+    session.page.geometry = geometry
+    session.page.page_graph = build_page_graph(geometry, {})
+    annotate_geometry(geometry, session.page.page_graph)
+
+    output = service._markdown(session)
+
+    assert "Repeated items" in output
+    assert "Product 0" in output and "Product 1" in output and "Product 2" in output
+    assert "£10" in output and "£11" in output and "£12" in output
     run(service.close_all())
 
 

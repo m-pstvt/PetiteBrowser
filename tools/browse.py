@@ -80,10 +80,17 @@ async def _prompt() -> str:
     return await asyncio.to_thread(input, "Enter lN/link, nN/navigation, iN [iN…]/items, bN/control, ax <query>/axtree-search, qN query/site-search, tN/text, xN(index,count)/xN(all), scroll, r ids/resolve, s words/search, fm/full-md, fh/full-html, or q: ")
 
 
-async def browse(url: str, server: str, diagnostic_format: str | None = None) -> None:
+async def browse(
+    url: str,
+    server: str,
+    diagnostic_format: str | None = None,
+    api_version: str = "v2",
+) -> None:
     """Create one API session, then follow short IDs until the user quits."""
     server = server.rstrip("/")
-    prefix = f"{server}/v2"
+    if api_version not in {"v2", "v3"}:
+        raise ValueError("api_version must be v2 or v3")
+    prefix = f"{server}/{api_version}"
     print(f"Requesting {url} from {prefix}…", flush=True)
     output, headers = await asyncio.to_thread(
         _post, f"{prefix}/sessions", payload={"url": url}
@@ -237,9 +244,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Initial http(s) URL")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Petite Browser API base URL")
+    parser.add_argument("--api-version", choices=("v2", "v3"), default="v2", help="API projection to use (default: v2)")
     parser.add_argument("--full", choices=("md", "html"), help="Print the unsuppressed rendered page diagnostic and exit")
     args = parser.parse_args()
-    asyncio.run(browse(args.url, args.server, args.full))
+    asyncio.run(browse(args.url, args.server, args.full, args.api_version))
     return 0
 
 

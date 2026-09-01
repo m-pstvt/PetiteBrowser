@@ -14,6 +14,7 @@ from .browser import BrowserSession, Viewport
 from .page_map import PageMap, PageMapBlock, PageMapItem, item_details
 from .patterns import find_repeated_patterns
 from .v2_model import ControlGroup, RepeatingBlock, first_words, serialize_page, word_excerpt
+from .v3_graph import PageGraph, annotate_geometry, build_page_graph
 
 V2_SESSION_TTL = timedelta(minutes=5)
 COMPACT_TEXT_MIN_WORDS = 20
@@ -210,6 +211,7 @@ class V2Page:
     deferred_keys: dict[str, str] = field(default_factory=dict)
     searches: dict[str, dict[str, Any]] = field(default_factory=dict)
     ax_tree: dict[str, Any] = field(default_factory=dict)
+    page_graph: PageGraph | None = None
 
 
 @dataclass
@@ -236,9 +238,11 @@ class V2SessionService:
     """Create compact, viewport-scoped pages without OCR."""
 
     def __init__(self, *, browser_factory: Callable[..., BrowserSession] = BrowserSession,
-                 now: Callable[[], datetime] | None = None) -> None:
+                 now: Callable[[], datetime] | None = None,
+                 graph_enabled: bool = True) -> None:
         self._browser_factory = browser_factory
         self._now = now or (lambda: datetime.now(timezone.utc))
+        self._graph_enabled = graph_enabled
         self._sessions: dict[str, V2Session] = {}
 
     def _register_link(self, session: V2Session, href: str, label: str = "") -> str:
@@ -436,6 +440,13 @@ class V2SessionService:
                 # remain browseable when CDP accessibility is unavailable.
                 ax_tree = {}
         geometry = self._enrich_geometry_with_ax(geometry, ax_tree)
+        # V3 keeps a bounded multi-relational graph over the existing
+        # geometry/AX evidence. The API can disable this for a clean V2
+        # baseline while direct service users retain the graph by default.
+        page_graph = None
+        if self._graph_enabled:
+            page_graph = build_page_graph(geometry, ax_tree, max_nodes=5000)
+            annotate_geometry(geometry, page_graph)
         atoms = await browser.visible_content_atoms()
         title = await browser.title()
         links = await browser.visible_links()
@@ -684,7 +695,7 @@ class V2SessionService:
         return V2Page(f"p{session.revision}", url, title, "", blocks, sections, media,
                       {link_id: session.stable_links[link_id] for link_id in current_link_ids},
                       {link_id: session.stable_link_labels.get(link_id, "") for link_id in current_link_ids}, text_handles,
-                      controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches, ax_tree)
+                      controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches, ax_tree, page_graph)
 
     def _markdown(self, session: V2Session) -> str:
         return self._projection_markdown(session)
@@ -1515,12 +1526,43 @@ class V2SessionService:
         tree = tree_override or session.page.geometry
         if not tree:
             return f"# {session.page.title}\n\nNo rendered page map is available.\n"
+        # PPG metadata is attached only to the stored page geometry. Deferred
+        # fragments have their own temporary tree and continue through the
+        # existing projection path.
+        page_graph = session.page.page_graph if tree is session.page.geometry else None
         text_handles: dict[str, str] = dict(session.page.text)
         by_text = {value: key for key, value in text_handles.items()}
         # The browser-side sibling bucket is deliberately cheap. Only run
         # the expensive Python subtree/LCS pass when it did not already find a
         # rich card repeat; this avoids paying several seconds on article and
         # product pages whose geometry already contains the needed buckets.
+        def ppg_repeats(node: dict[str, Any]) -> list[dict[str, Any]]:
+            """Translate one PPG collection into the renderer repeat shape."""
+            if page_graph is None:
+                return []
+            member_indexes: dict[str, list[int]] = {}
+            for index, child in enumerate(node.get("children", [])):
+                collection_id = child.get("_v3_collection_id") or ""
+                if collection_id:
+                    member_indexes.setdefault(collection_id, []).append(index)
+            repeats: list[dict[str, Any]] = []
+            for collection_id, indexes in member_indexes.items():
+                collection = page_graph.collections.get(collection_id)
+                if collection is None or len(indexes) < 3:
+                    continue
+                core = list(collection.core) or ["text"]
+                rich = {"image", "price", "heading", "long_text"} & set(core)
+                repeats.append({
+                    "items": len(indexes),
+                    "indexes": indexes,
+                    "core": core,
+                    "optional": list(collection.optional),
+                    "kind": "content" if rich else "link_strip",
+                    "confidence": collection.confidence,
+                    "_v3_collection_id": collection_id,
+                })
+            return repeats
+
         def has_rich_browser_repeat(node: dict[str, Any]) -> bool:
             candidates = node.get("repeats")
             if not isinstance(candidates, list):
@@ -1530,6 +1572,12 @@ class V2SessionService:
                 if candidate.get("items", 0) >= 5 and "heading" in core and core & {"image", "price", "long_text"}:
                     return True
             return any(has_rich_browser_repeat(child) for child in node.get("children", []))
+
+        def has_any_browser_repeat(node: dict[str, Any]) -> bool:
+            """Whether this subtree already has browser-side repeat metadata."""
+            if node.get("repeat") or node.get("repeats"):
+                return True
+            return any(has_any_browser_repeat(child) for child in node.get("children", []))
 
         fallback_repeats: dict[int, list[dict[str, Any]]] = {}
         if not has_rich_browser_repeat(tree):
@@ -2099,7 +2147,14 @@ class V2SessionService:
             browser_repeats = node.get("repeats")
             if not isinstance(browser_repeats, list):
                 browser_repeats = [node["repeat"]] if node.get("repeat") else []
-            candidates = browser_repeats or fallback_repeats.get(id(node), [])
+            candidates = browser_repeats
+            # PPG is a fallback for pages where browser-side repeat metadata
+            # is absent. Do not let a wrapper-level PPG bucket flatten a
+            # carousel/card repeat that already exists deeper in the subtree.
+            if not candidates and not has_any_browser_repeat(node):
+                candidates = ppg_repeats(node)
+            if not candidates:
+                candidates = fallback_repeats.get(id(node), [])
             accepted: list[dict[str, Any]] = []
             children = node.get("children", [])
             source_tag = node.get("sourceTag") or node.get("tag")
