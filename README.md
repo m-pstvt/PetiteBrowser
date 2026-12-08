@@ -102,6 +102,18 @@ Configure your MCP client to launch `petite-browser-mcp` over stdio. It uses
 the V3 browser API by default; pass `--api-version v2` to use the previous
 reading-only interface.
 
+To run the offline MCP release checks, install Playwright Chromium and run:
+
+```bash
+.venv/bin/python -m playwright install chromium
+PETITE_RUN_RELEASE_GATE=1 .venv/bin/python -m pytest -q -s tests/test_release_gate.py
+```
+
+The checks start their own loopback servers and use no API key or live sites.
+They verify navigation and search on both API versions, plus stacked dialogs
+and reload recovery on the default version. They print tool calls, response
+characters, and elapsed time; they do not measure model tokens.
+
 To run the API and comparison dashboard together:
 
 ```bash

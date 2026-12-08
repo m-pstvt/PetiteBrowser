@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Local archive</title>
+<header><form role="search" action="/">
+  <label for="query">Search the archive</label>
+  <input id="query" name="q" type="search"><button type="submit">Search</button>
+</form></header>
+<main>
+  <h1>Local archive</h1>
+  <p>Read reports and notes from the local astronomy club.</p>
+  <a href="/article.html">Observatory opening report</a>
+</main>
+<script>
+  const query = new URLSearchParams(location.search).get('q');
+  if (query) {
+    document.title = 'Archive search results';
+    document.querySelector('h1').textContent = 'Search results for ' + query;
+    document.querySelector('main > a').outerHTML =
+      '<article><h2><a href="/article.html">Observatory opening report</a></h2>' +
+      '<p>Read about the first public opening of the observatory.</p></article>' +
+      '<article><h2>Observatory maintenance notes</h2><p>Read the maintenance summary.</p></article>';
+  }
+</script>

@@ -29,6 +29,14 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+      - name: Install Chromium for the release checks
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run offline MCP release checks
+        env:
+          PETITE_RUN_RELEASE_GATE: '1'
+        run: pytest -q -s tests/test_release_gate.py
+
   docker:
     name: Docker build
     runs-on: ubuntu-24.04

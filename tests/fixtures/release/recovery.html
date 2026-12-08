@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Desk lamp recovery test</title>
+<main>
+  <h1>Desk lamp catalogue</h1>
+  <button type="button" onclick="document.querySelector('#filters').hidden=false">Sort By</button>
+  <aside id="filters" aria-label="Filters" hidden>
+    <form method="get">
+      <label><input type="radio" name="sort" value="low"> Price, low to high</label>
+      <button type="button" onclick="applySort()">Apply Filters</button>
+    </form>
+  </aside>
+  <p>Showing 12 of 12 Items</p>
+  <ul id="results"></ul>
+</main>
+<script>
+  const prices = [42, 18, 36, 24, 38, 29, 31, 47, 42, 55, 59, 64];
+  const items = prices.map((price, index) => ({price, index}));
+  if (sessionStorage.getItem('sort')) items.sort((a,b) => a.price - b.price);
+  for (const {price,index} of items) {
+    const row = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/lamp/' + index;
+    link.textContent = (index === 1 ? 'White Reading Lamp' : 'Desk Lamp ' + index) + ' — £' + price;
+    row.append(link);
+    results.append(row);
+  }
+  function applySort() {
+    if (!document.querySelector('input:checked')) return;
+    sessionStorage.setItem('sort', 'low');
+    document.querySelector('#filters').hidden = true;
+    results.replaceChildren();
+  }
+</script>

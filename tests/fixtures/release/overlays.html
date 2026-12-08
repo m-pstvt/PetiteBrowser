@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Product options</title>
+<main><h1>Product options</h1><p>Choose a size from the options below.</p>
+  <button aria-label="Select size M">M</button>
+</main>
+<dialog id="shipping"><h2>Shipping country</h2>
+  <button type="button" onclick="shipping.close()">Close</button>
+  <button type="button" onclick="document.title='Country selected'; shipping.close()">UK</button>
+</dialog>
+<dialog id="notice"><h2>Site notice</h2><button type="button" onclick="notice.close()">Close</button></dialog>
+<script>shipping.showModal(); notice.showModal();</script>
