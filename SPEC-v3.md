@@ -92,6 +92,10 @@ Browser session
 
 The PPG is the internal source of truth for one page epoch. Markdown is a projection of the graph, not the graph itself.
 
+### Diagnostic map endpoint
+
+For validation tools only, V3 exposes `GET /v3/pages/{page_id}/map`. The default `format=md` is a compact human-readable view of regions and collections. `format=json` returns the bounded PPG evidence graph, including node bounds, visibility, text evidence, component hints, parent/child relations, collection membership, and reading order. `viewport_only=true` and `max_nodes` bound the response. This endpoint is not part of the agent-facing command language.
+
 ## 5. Browser evidence layer
 
 The browser backend MUST be behind an adapter. The semantic engine MUST NOT depend directly on CDP object shapes.

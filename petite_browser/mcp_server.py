@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from .control_groups import ACTION_PATTERN
 
 # MCP 1.29 currently triggers this non-actionable settings warning while
 # constructing FastMCP on Python 3.10. Keep other warnings visible.
@@ -31,9 +32,10 @@ class PetiteAPIError(RuntimeError):
 
 
 class PetiteAPI:
-    def __init__(self, base_url: str, timeout: float = 120.0) -> None:
+    def __init__(self, base_url: str, timeout: float = 120.0, api_version: str = "v2") -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.api_version = api_version
 
     async def request(
         self,
@@ -45,6 +47,8 @@ class PetiteAPI:
         json: Any = None,
     ) -> str:
         headers = {"X-Session-Id": session_id} if session_id else {}
+        if path.startswith("/v2/"):
+            path = f"/{self.api_version}/" + path[4:]
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout) as client:
                 response = await client.request(method, path, headers=headers, params=params, json=json)
@@ -172,6 +176,28 @@ def _server(api: PetiteAPI) -> FastMCP:
         """Return the current compact Markdown view; page_id may be omitted."""
         return await page_request("GET", "/v2/pages/{page_id}", session_id=session_id, page_id=page_id)
 
+    if api.api_version == "v3":
+        @server.tool()
+        async def browser_action(session_id: str, action: str, page_id: str = "") -> str:
+            """Go back with back, or use an action handle from c1."""
+            if action != "back" and not re.fullmatch(ACTION_PATTERN, action):
+                return "[error:INVALID_ACTION]"
+            if page_id and page_state.current(session_id, page_id) != page_id:
+                return "[error:PAGE_NOT_CURRENT]"
+            return await page_request("POST", f"/v3/pages/{{page_id}}/actions/{action}",
+                                      session_id=session_id, page_id=page_id)
+
+        @server.tool()
+        async def overlay(session_id: str, close_handle: str = "", page_id: str = "") -> str:
+            """Inspect overlays or dismiss one using its returned Close handle."""
+            path = "/v3/pages/{page_id}/overlays"
+            if close_handle:
+                if not re.fullmatch(r"o\d+-[a-f0-9]+-\d+", close_handle):
+                    return "[error:INVALID_CLOSE_HANDLE]"
+                path += f"/{close_handle}/close"
+            return await page_request("POST" if close_handle else "GET", path,
+                                      session_id=session_id, page_id=page_id)
+
     @server.tool()
     async def follow_link(session_id: str, link_id: str, page_id: str = "") -> str:
         """Follow a link handle; page_id is optional and the latest page is used."""
@@ -184,7 +210,7 @@ def _server(api: PetiteAPI) -> FastMCP:
 
     @server.tool()
     async def resolve_handles(session_id: str, handle_ids: list[str], page_id: str = "") -> str:
-        """Resolve deferred handles, including xN ranges and scroll."""
+        """Resolve handles. c1 lists filters/sort; v1 lists sizes; scroll advances."""
         if not handle_ids or len(handle_ids) > 20:
             return "[error:INVALID_RESOLVE_REQUEST] Supply 1–20 handles."
         return await page_request(
@@ -309,6 +335,7 @@ def main() -> None:
         help="Petite Browser API base URL",
     )
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--api-version", choices=("v2", "v3"), default="v2")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http"),
@@ -316,7 +343,7 @@ def main() -> None:
         help="MCP transport; stdio is the default local mode",
     )
     args = parser.parse_args()
-    _server(PetiteAPI(args.server, timeout=args.timeout)).run(transport=args.transport)
+    _server(PetiteAPI(args.server, timeout=args.timeout, api_version=args.api_version)).run(transport=args.transport)
 
 
 if __name__ == "__main__":

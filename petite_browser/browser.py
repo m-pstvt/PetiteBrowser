@@ -789,7 +789,9 @@ class BrowserSession:
                 const openerCandidates = [...document.querySelectorAll('button, [role="button"], a')].map((element, index) => {
                     const box = element.getBoundingClientRect();
                     const style = getComputedStyle(element);
-                    const label = clean(element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || '');
+                    const label = [element.getAttribute('aria-label'), element.innerText, element.getAttribute('title')]
+                        .map(clean)
+                        .find(text => /^(?:search|find(?: stores?| locations?)?|search (?:this )?(?:site|page)|find near me)$/i.test(text));
                     // An anchor that already navigates to a search/results
                     // route is a link, not an opener for an editable field.
                     // Keep it in the normal link/navigation projection.
@@ -797,8 +799,7 @@ class BrowserSession:
                     if (element.tagName.toLowerCase() === 'a' && element.href) {
                         try { navigatesToSearch = /(?:[/]search|[/]results?|[/]find)(?:[/]|$)/i.test(new URL(element.href, location.href).pathname); } catch (_) {}
                     }
-                    if (navigatesToSearch || !label || !/^(?:search|find(?: stores?| locations?)?|search (?:this )?(?:site|page)|find near me)$/i.test(label)
-                        || /newsletter|subscribe|filter|sort/i.test(label)
+                    if (navigatesToSearch || !label
                         || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'
                         || box.width <= 0 || box.height <= 0 || box.bottom <= 0 || box.top >= innerHeight
                         || box.right <= 0 || box.left >= innerWidth) return null;

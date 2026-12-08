@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import os
+import json
+import re
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +13,8 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from .browser import Viewport
+from .control_groups import ACTION_PATTERN, FILTERS, PRODUCT_DESTINATIONS, REGIONS, filter_controls, filter_summary
+from .overlays import REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
 from .v2_service import (
     V2ConfirmationRequiredError,
     V2SearchUnavailableError,
@@ -55,7 +59,7 @@ def create_app() -> FastAPI:
     # Keep V2 as a clean subtree-rendering baseline. V3 uses the same
     # browser/session machinery with the bounded PPG enabled.
     v2_service = V2SessionService(graph_enabled=False)
-    v3_service = V2SessionService(graph_enabled=True)
+    v3_service = V2SessionService(graph_enabled=True, preserve_overlays=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -142,6 +146,7 @@ def create_app() -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
 
+    @app.get("/v3/pages/{page_id}/axtree/search", response_class=PlainTextResponse)
     @app.get("/v2/pages/{page_id}/axtree/search", response_class=PlainTextResponse)
     async def v2_axtree_search(
         page_id: str,
@@ -152,8 +157,10 @@ def create_app() -> FastAPI:
         x_session_id: str = Header(alias="X-Session-Id"),
     ):
         try:
-            session = await request.app.state.v2_session_service.get(x_session_id, page_id)
-            markdown = await request.app.state.v2_session_service.axtree_search(
+            service = (request.app.state.v3_session_service if request.url.path.startswith("/v3/")
+                       else request.app.state.v2_session_service)
+            session = await service.get(x_session_id, page_id)
+            markdown = await service.axtree_search(
                 x_session_id, page_id, query, role=role,
                 limit=max(1, min(limit, 50)),
             )
@@ -385,11 +392,26 @@ def create_app() -> FastAPI:
 
     # Experimental V3 façade. It deliberately reuses the V2 Markdown/action
     # protocol so clients can compare engines without learning new handles.
+    async def overlay_page_markdown(session, markdown):
+        page = getattr(session.browser, "page", None)
+        if page is None:
+            return markdown
+        rows = await page.evaluate(OVERLAY_SCAN, None)
+        sizes = await page.evaluate(REACHABLE_SIZES, True)
+        if await filter_controls(session):
+            markdown = "Filters & sort: resolve [c1]\n\n" + markdown
+        if sizes:
+            markdown = "Sizes: resolve [v1]\n\n" + markdown
+        if not rows:
+            return markdown
+        return "## Overlays\n\n" + overlay_summary(rows) + "\n\n" + markdown
+
     @app.post("/v3/sessions", response_class=PlainTextResponse, status_code=201)
     async def v3_create_session(payload: CreateSessionInput, request: Request):
         try:
             viewport = Viewport(**payload.viewport.model_dump()) if payload.viewport else None
             session, markdown = await request.app.state.v3_session_service.create(url=payload.url, viewport=viewport)
+            markdown = await overlay_page_markdown(session, markdown)
             return PlainTextResponse(markdown, media_type="text/markdown", status_code=201, headers=v2_headers(session))
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -400,11 +422,60 @@ def create_app() -> FastAPI:
     async def v3_get_page(page_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
-            return PlainTextResponse(request.app.state.v3_session_service._markdown(session), media_type="text/markdown", headers=v2_headers(session))
+            markdown = await overlay_page_markdown(session, request.app.state.v3_session_service._markdown(session))
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v3/pages/{page_id}/overlays", response_class=PlainTextResponse)
+    @app.post("/v3/pages/{page_id}/overlays/{close_handle}/close", response_class=PlainTextResponse)
+    async def v3_overlays(page_id: str, request: Request, close_handle: str = "",
+                          x_session_id: str = Header(alias="X-Session-Id")):
+        from playwright.async_api import Error as PlaywrightError
+
+        service = request.app.state.v3_session_service
+        try:
+            session = await service.get(x_session_id, page_id)
+        except V2SessionExpiredError as error:
+            raise HTTPException(410, "[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
+        page = session.browser.page
+        message = ""
+        try:
+            if close_handle:
+                before = await page.evaluate(REACHABLE_SIZES)
+                handle = await page.evaluate_handle(OVERLAY_SCAN, close_handle)
+                try:
+                    element = handle.as_element()
+                    if element is None:
+                        raise HTTPException(409, "[error:OVERLAY_CONTROL_UNAVAILABLE]")
+                    await element.click(timeout=1500)
+                finally:
+                    await handle.dispose()
+                panel_id = close_handle.split("-", 1)[0]
+                await page.wait_for_function(
+                    "(args) => !(" + OVERLAY_SCAN + ")(null).some(row => row.id === args)",
+                    arg=panel_id, timeout=2500,
+                )
+                message = "Closed.\n"
+                newly_reachable = await page.evaluate(REACHABLE_SIZES)
+                groups = {}
+                for size in newly_reachable:
+                    if size in before:
+                        continue
+                    status = size["stock"] + (", disabled" if size["disabled"] else "")
+                    groups.setdefault(status, {})
+                    groups[status][size["name"]] = None
+                for status, sizes in groups.items():
+                    message += f"Sizes ({status}): {', '.join(list(sizes)[:20])}\n"
+            rows = await page.evaluate(OVERLAY_SCAN, None)
+        except PlaywrightError as error:
+            raise HTTPException(409, "[error:OVERLAY_ACTION_NOT_VERIFIED]") from error
+        return PlainTextResponse(message + overlay_summary(rows, detail=not close_handle) + "\n",
+                                 media_type="text/markdown", headers=v2_headers(session))
 
     @app.get("/v3/pages/{page_id}/projection", response_class=PlainTextResponse)
     async def v3_projection(page_id: str, request: Request, max_items: int = 12, x_session_id: str = Header(alias="X-Session-Id")):
@@ -412,6 +483,54 @@ def create_app() -> FastAPI:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
             markdown = await request.app.state.v3_session_service.projection(x_session_id, page_id, max_items=max(1, min(max_items, 50)))
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v3/pages/{page_id}/map")
+    async def v3_page_map(page_id: str, request: Request, viewport_only: bool = False, max_nodes: int = 2000, format: str = "md", x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            map_format = format.casefold()
+            if map_format in {"json", "application/json"}:
+                graph = session.page.page_graph
+                if graph is None:
+                    content = json.dumps({"version": 1, "error": "PPM_UNAVAILABLE"})
+                else:
+                    payload = graph.to_dict()
+                    nodes = payload.get("nodes", [])
+                    if viewport_only:
+                        nodes = [node for node in nodes if ((node.get("visibility") or {}).get("state") == "VISIBLE")]
+                    nodes = nodes[:max(100, min(max_nodes, 10000))]
+                    included = {node.get("id") for node in nodes}
+                    payload["nodes"] = nodes
+                    payload["returned_count"] = len(nodes)
+                    payload["viewport_only"] = viewport_only
+                    if viewport_only:
+                        payload["roots"] = [root for root in payload.get("roots", []) if root in included]
+                        payload["collections"] = [collection for collection in payload.get("collections", []) if any(member in included for member in collection.get("members", []))]
+                    content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                return Response(content=content, media_type="application/json", headers=v2_headers(session))
+            if map_format not in {"md", "markdown", "text/markdown"}:
+                raise ValueError("format must be md or json")
+            markdown = await request.app.state.v3_session_service.page_map(
+                x_session_id, page_id, viewport_only=viewport_only, max_nodes=max(100, min(max_nodes, 10000))
+            )
+            return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            if "format" in str(error):
+                raise HTTPException(status_code=422, detail="[error:INVALID_MAP_FORMAT]") from error
+            raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.get("/v3/pages/{page_id}/screenshot")
+    async def v3_screenshot(page_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            image = await request.app.state.v3_session_service.screenshot(x_session_id, page_id)
+            return Response(content=image, media_type="image/png", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
         except ValueError as error:
@@ -480,7 +599,17 @@ def create_app() -> FastAPI:
     async def v3_resolve(page_id: str, payload: ResolveQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
-            markdown = await request.app.state.v3_session_service.resolve(x_session_id, page_id, payload.ids)
+            ids = [handle for handle in payload.ids if handle not in {"v1", "c1"}]
+            markdown = ""
+            if "c1" in payload.ids:
+                service = request.app.state.v3_session_service
+                markdown += filter_summary(await filter_controls(session),
+                                           lambda href, label: service._register_link(session, href, label))
+            if "v1" in payload.ids:
+                rows = await session.browser.page.evaluate(REACHABLE_SIZES, True)
+                markdown += (size_summary(rows) or "No size options detected.") + "\n"
+            if ids:
+                markdown += await request.app.state.v3_session_service.resolve(x_session_id, page_id, ids)
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
@@ -493,6 +622,7 @@ def create_app() -> FastAPI:
     async def v3_site_search(page_id: str, search_id: str, payload: SiteSearchInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session, markdown = await request.app.state.v3_session_service.site_search(x_session_id, page_id, search_id, payload.query)
+            markdown = await overlay_page_markdown(session, markdown)
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
@@ -509,7 +639,20 @@ def create_app() -> FastAPI:
     async def v3_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            if query.strip().casefold() in {
+                "size", "sizes", "product size", "product sizes", "bottle size",
+                "bottle sizes", "size options", "available sizes", "size availability",
+                "size stock", "stock by size",
+            }:
+                sizes = size_summary(await session.browser.page.evaluate(REACHABLE_SIZES, True))
+                if sizes:
+                    return PlainTextResponse(sizes + "\n", media_type="text/markdown",
+                                             headers=v2_headers(session))
             markdown = await request.app.state.v3_session_service.text_search(x_session_id, page_id, query)
+            if markdown.rstrip().endswith("No matching page content."):
+                matches = await request.app.state.v3_session_service.product_link_search(session, query)
+                if matches:
+                    markdown = matches
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
@@ -543,6 +686,7 @@ def create_app() -> FastAPI:
     async def v3_follow(page_id: str, link_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session, markdown = await request.app.state.v3_session_service.follow(x_session_id, page_id, link_id)
+            markdown = await overlay_page_markdown(session, markdown)
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
             raise HTTPException(status_code=410, detail="[error:SESSION_EXPIRED]") from error
@@ -550,6 +694,98 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
+
+    @app.post("/v3/pages/{page_id}/actions/{action}", response_class=PlainTextResponse)
+    async def v3_action(page_id: str, action: str, request: Request,
+                        x_session_id: str = Header(alias="X-Session-Id")):
+        from playwright.async_api import Error as PlaywrightError
+
+        service = request.app.state.v3_session_service
+        try:
+            session = await service.get(x_session_id, page_id)
+            page = session.browser.page
+            if action == "back":
+                url = page.url
+                response = await page.go_back(wait_until="domcontentloaded", timeout=15000)
+                if response is None and page.url == url:
+                    return PlainTextResponse("No previous page.\n", headers=v2_headers(session))
+                message = "Back.\n\n"
+            elif re.fullmatch(ACTION_PATTERN, action):
+                handle = await page.evaluate_handle(FILTERS, action)
+                try:
+                    element = handle.as_element()
+                    if element is None:
+                        raise HTTPException(409, "[error:CONTROL_UNAVAILABLE]")
+                    kind = action[0]
+                    previous_url = page.url
+                    previous_products = await page.evaluate(PRODUCT_DESTINATIONS) if kind == "a" else None
+                    if kind == "s":
+                        select = await element.evaluate_handle("el => el.closest('select')")
+                        try:
+                            await select.as_element().select_option(element=element, timeout=1500)
+                        finally:
+                            await select.dispose()
+                    else:
+                        if kind == "g":
+                            await page.evaluate(REGIONS, False)
+                        await element.click(timeout=1500)
+                    try:
+                        verified = await element.evaluate("""(el, kind) => {
+                            if (!el.isConnected) return false;
+                            if (kind === 's') return el.selected;
+                            if (kind === 'd' || kind === 'g') return el.getAttribute('aria-expanded') === 'true';
+                            if (kind === 'p') return el.getAttribute('aria-selected') === 'true';
+                            const field = el.control || el;
+                            const checked = field.getAttribute('aria-checked') ?? String(!!field.checked);
+                            return checked === kind;
+                        }""", ("false" if action.endswith("-1") else "true") if kind == "k" else kind)
+                    except PlaywrightError:
+                        verified = False
+                finally:
+                    await handle.dispose()
+                if kind == "a":
+                    changed = ("(before) => {const after = (" + PRODUCT_DESTINATIONS + ")(); "
+                               "return after.length && JSON.stringify(after) !== JSON.stringify(before);}")
+                    changed_message = ("Product list changed." if previous_products else "Product list loaded.")
+                    try:
+                        await page.wait_for_function(changed, arg=previous_products, timeout=7000)
+                        message = changed_message + " Check results.\n\n"
+                    except PlaywrightError:
+                        message = "Apply clicked. Product list change unverified.\n\n"
+                        # Some client-side updates change the collection URL but leave an empty grid.
+                        # Retry the resulting GET once, without repeating the control action.
+                        if (page.url.split("/", 3)[:3] == previous_url.split("/", 3)[:3] and
+                                not await page.evaluate(PRODUCT_DESTINATIONS)):
+                            try:
+                                await page.goto(page.url, wait_until="domcontentloaded", timeout=12000)
+                                await page.wait_for_function(changed, arg=previous_products, timeout=9000)
+                                message = changed_message + " Refreshed the page. Check results.\n\n"
+                            except PlaywrightError:
+                                pass
+                else:
+                    message = "Control updated.\n\n" if verified else "Control state unverified.\n\n"
+            else:
+                raise HTTPException(422, "[error:INVALID_ACTION]")
+            markdown = await service.refresh_after_action(session)
+            if action != "back":
+                if action.startswith("g"):
+                    if not await page.evaluate(REGIONS, True) and not verified:
+                        return PlainTextResponse(
+                            "Panel open unverified.\n\n" + await overlay_page_markdown(session, markdown),
+                            media_type="text/markdown", headers=v2_headers(session))
+                    message = "Panel opened.\n\n"
+                detail = filter_summary(await filter_controls(session),
+                                        lambda href, label: service._register_link(session, href, label))
+                return PlainTextResponse(f"[page:{session.page.id}]\n{message}{detail}",
+                                         media_type="text/markdown", headers=v2_headers(session))
+            return PlainTextResponse(message + await overlay_page_markdown(session, markdown),
+                                     media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(410, "[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
+        except PlaywrightError as error:
+            raise HTTPException(409, "[error:ACTION_NOT_VERIFIED]") from error
 
     @app.delete("/v3/sessions/{session_id}", response_class=PlainTextResponse)
     async def v3_delete(session_id: str, request: Request):

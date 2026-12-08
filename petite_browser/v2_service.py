@@ -239,10 +239,11 @@ class V2SessionService:
 
     def __init__(self, *, browser_factory: Callable[..., BrowserSession] = BrowserSession,
                  now: Callable[[], datetime] | None = None,
-                 graph_enabled: bool = True) -> None:
+                 graph_enabled: bool = True, preserve_overlays: bool = False) -> None:
         self._browser_factory = browser_factory
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._graph_enabled = graph_enabled
+        self._preserve_overlays = preserve_overlays
         self._sessions: dict[str, V2Session] = {}
 
     def _register_link(self, session: V2Session, href: str, label: str = "") -> str:
@@ -705,7 +706,8 @@ class V2SessionService:
         try:
             await browser.open()
             final_url = await browser.navigate(url)
-            await browser.dismiss_transient_overlays()
+            if not self._preserve_overlays:
+                await browser.dismiss_transient_overlays()
             if hasattr(browser, "wait_for_content_settle"):
                 await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
             hydration = await browser.hydrate_lazy_content()
@@ -734,6 +736,15 @@ class V2SessionService:
         session.last_activity_at = self._now()
         return session
 
+    async def refresh_after_action(self, session: V2Session) -> str:
+        """Rebuild handles after an interaction changes the browser state."""
+        browser = session.browser
+        if hasattr(browser, "wait_for_content_settle"):
+            await browser.wait_for_content_settle(timeout_ms=4000, poll_ms=200, stable_polls=2)
+        session.revision += 1
+        session.page = await self._render(session, browser.page.url)
+        return self._markdown(session)
+
     async def follow(self, session_id: str, page_id: str, link_id: str) -> tuple[V2Session, str]:
         session = await self.get(session_id, page_id)
         try:
@@ -741,7 +752,8 @@ class V2SessionService:
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         final_url = await session.browser.navigate(target)
-        await session.browser.dismiss_transient_overlays()
+        if not self._preserve_overlays:
+            await session.browser.dismiss_transient_overlays()
         if hasattr(session.browser, "wait_for_content_settle"):
             await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
         hydration = await session.browser.hydrate_lazy_content()
@@ -993,6 +1005,44 @@ class V2SessionService:
             else:
                 raise KeyError("UNKNOWN_ELEMENT_ID")
         return "\n".join(lines) + "\n"
+
+    async def product_link_search(self, session: V2Session, query: str) -> str:
+        """Recover product links whose display name and URL split the query terms."""
+        terms = set(re.findall(r"\w+", query.casefold()))
+        if len(terms) < 3 or getattr(session.browser, "page", None) is None:
+            return ""
+        links = await session.browser.page.evaluate("""() => {
+            const primary = [], fallback = [];
+            for (const a of document.querySelectorAll('a[href*="/products/"]')) {
+                const bucket = a.closest('main,[role=main]') ? primary : fallback;
+                if (bucket.length >= 500) continue;
+                bucket.push([a.href, (a.innerText || a.getAttribute('aria-label') || '').trim().slice(0, 140)]);
+                if (primary.length === 500 && fallback.length === 500) break;
+            }
+            return [primary, fallback];
+        }""")
+        matches = {}
+        host = urlparse(session.page.url).netloc
+        for candidates in links:
+            for href, label in candidates:
+                target = urlparse(href)
+                if target.scheme not in {"http", "https"} or target.netloc != host:
+                    continue
+                slug = target.path.rstrip("/").rsplit("/", 1)[-1]
+                tokens = set(re.findall(r"\w+", f"{label} {slug}".casefold()))
+                matched = len(terms & tokens)
+                if matched >= 3 and matched / len(terms) >= .8:
+                    key = _canonical_link_url(href)
+                    previous = matches.get(key)
+                    if previous is None or (matched, bool(label)) > (previous[0], bool(previous[1])):
+                        matches[key] = (matched, label, slug)
+            if matches:
+                break
+        lines = []
+        for href, (_, label, slug) in sorted(matches.items(), key=lambda item: -item[1][0])[:5]:
+            handle = self._register_link(session, href, label or slug)
+            lines.append(f"- {label or slug} [{handle}] · {slug}")
+        return "Product link matches\n" + "\n".join(lines) + "\n" if lines else ""
 
     async def text_search(self, session_id: str, page_id: str, query: str) -> str:
         """Search the complete stored page model, including offscreen text and metadata."""
@@ -1476,6 +1526,104 @@ class V2SessionService:
                  "[coordinates:document pixels; controls/navigation/overlays omitted]", ""]
         lines.extend(self._hierarchy_lines(tree))
         return "\n".join(lines) + "\n"
+
+    async def page_map(self, session_id: str, page_id: str, *, viewport_only: bool = False, max_nodes: int = 2000) -> str:
+        """Return a compact diagnostic view of the V3 Petite Page Map."""
+        session = await self.get(session_id, page_id)
+        graph = session.page.page_graph
+        newline = chr(10)
+        if graph is None:
+            return newline.join([
+                f"# {session.page.title} — PPM",
+                "",
+                f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]",
+                "",
+                "PPM is unavailable for this session.",
+                "",
+            ])
+        limit = max(100, min(max_nodes, 10000))
+        nodes = [
+            node for node in graph.nodes.values()
+            if not viewport_only or node.visibility == "VISIBLE"
+        ][:limit]
+        if not nodes:
+            return newline.join([
+                f"# {session.page.title} — PPM",
+                "",
+                f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]",
+                "",
+                "PPM contains no nodes in the requested scope.",
+                "",
+            ])
+
+        def bounds(node: Any) -> str:
+            rect = node.bounds
+            return f"x:{rect.x}, y:{rect.y}, w:{rect.width}, h:{rect.height}"
+
+        def region_bounds(region_nodes: list[Any]) -> str:
+            left = min(node.bounds.x for node in region_nodes)
+            top = min(node.bounds.y for node in region_nodes)
+            right = max(node.bounds.x + node.bounds.width for node in region_nodes)
+            bottom = max(node.bounds.y + node.bounds.height for node in region_nodes)
+            return f"x:{left}, y:{top}, w:{max(0, right - left)}, h:{max(0, bottom - top)}"
+
+        region_nodes: dict[str, list[Any]] = {}
+        for node in nodes:
+            region_nodes.setdefault(node.region_id or "unknown", []).append(node)
+        first_order = {
+            region: min(node.reading_order for node in members)
+            for region, members in region_nodes.items()
+        }
+        lines = [
+            f"# {session.page.title} — PPM",
+            "",
+            f"[session:{session.id}] [page:{session.page.id}] [revision:{session.revision}]",
+            f"[PPM: nodes:{len(nodes)}/{graph.count}; regions:{len(region_nodes)}; collections:{len(graph.collections)}; source:{','.join(graph.source)}]",
+            "",
+            "## Regions",
+            "",
+        ]
+        for region, members in sorted(region_nodes.items(), key=lambda item: (first_order[item[0]], item[0])):
+            visible = sum(node.visibility == "VISIBLE" for node in members)
+            lines.append(f"- {region} [nodes:{len(members)}; visible:{visible}; {region_bounds(members)}]")
+        lines.extend(("", "## Collections", ""))
+        collections = list(graph.collections.values())
+        if viewport_only:
+            visible_ids = {node.id for node in nodes}
+            collections = [collection for collection in collections if any(member_id in visible_ids for member_id in collection.member_ids)]
+        collections.sort(key=lambda collection: min(
+            (graph.nodes[member_id].reading_order for member_id in collection.member_ids if member_id in graph.nodes),
+            default=10**9,
+        ))
+        if not collections:
+            lines.append("- No detected collections.")
+        else:
+            for collection in collections:
+                parent = graph.nodes.get(collection.parent_id)
+                parent_region = parent.region_id if parent else "unknown"
+                lines.append(
+                    f"- {collection.id} [{collection.kind}; items:{len(collection.member_ids)}; "
+                    f"confidence:{collection.confidence:.2f}; region:{parent_region}; "
+                    f"parent:{collection.parent_id}; core:{','.join(collection.core) or 'content'}]"
+                )
+                shown = 20
+                for member_id in collection.member_ids[:shown]:
+                    node = graph.nodes.get(member_id)
+                    if node is None:
+                        continue
+                    label = node.text[:160] if node.text else node.ax_name or node.tag
+                    label = " ".join(label.split())
+                    lines.append(f"  - {member_id} {node.tag} {label} [{node.visibility}; order:{node.reading_order}; {bounds(node)}]")
+                if len(collection.member_ids) > shown:
+                    lines.append(f"  - {len(collection.member_ids) - shown} more members [deferred]")
+        lines.extend(("", "## Roots", ""))
+        for root_id in graph.roots:
+            node = graph.nodes.get(root_id)
+            if node is not None:
+                lines.append(f"- {root_id} {node.tag} {node.region_id or 'unknown'} [{bounds(node)}]")
+        if graph.truncated:
+            lines.extend(("", "[PPM truncated at configured node limit]"))
+        return newline.join(lines).rstrip() + newline
 
     async def diagnostic_source(self, session_id: str, page_id: str, *, format: str = "md") -> tuple[str, str]:
         """Return an unsuppressed rendered-page artifact for extraction diagnostics."""
