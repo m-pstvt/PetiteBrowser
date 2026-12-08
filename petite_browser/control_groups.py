@@ -2,17 +2,6 @@
 
 ACTION_PATTERN = r"[skdpga][a-f0-9]+-\d+-\d+"
 
-# Product cards can mount after the surrounding collection shell settles.
-# Compare a bounded list of visible product destinations across Apply.
-PRODUCT_DESTINATIONS = r"""() => [...new Set(Array.from(
-    document.querySelectorAll('a[href*="/products/"]')
-).filter(link => !link.closest('header,nav,footer,[role=navigation]') &&
-    link.getBoundingClientRect().width && link.checkVisibility({checkVisibilityCSS:true}))
- .map(link => {
-    try { return new URL(link.href).pathname; }
-    catch { return (link.getAttribute('href') || '').split(/[?#]/, 1)[0]; }
- }))].slice(0, 12)"""
-
 FILTERS = r"""(request) => {
     const identity = globalThis[Symbol.for('petite.filter-controls')] ??=
         {ids:new WeakMap(), serial:0, epoch:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
@@ -183,7 +172,7 @@ async def filter_controls(session):
 
 
 def filter_summary(rows, link_handle):
-    lines = ["Filters & sort"]
+    lines = ["Filters & sort" + (" · use browser_action for action handles" if any(row["options"] for row in rows) else "")]
     for row in rows:
         label = row["label"].replace("[", "").replace("]", "")
         group = row["group"].replace("[", "").replace("]", "")

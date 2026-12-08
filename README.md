@@ -98,9 +98,9 @@ To run the local MCP adapter after the API is running:
 .venv/bin/petite-browser-mcp --server http://127.0.0.1:8000
 ```
 
-Configure your MCP client to launch `petite-browser-mcp` over stdio. The MCP
-adapter is a thin client of the HTTP API and keeps browser sessions in the
-MCP server process.
+Configure your MCP client to launch `petite-browser-mcp` over stdio. It uses
+the V3 browser API by default; pass `--api-version v2` to use the previous
+reading-only interface.
 
 To run the API and comparison dashboard together:
 

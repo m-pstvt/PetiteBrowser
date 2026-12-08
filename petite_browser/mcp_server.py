@@ -31,8 +31,11 @@ class PetiteAPIError(RuntimeError):
     """Raised when the Petite Browser API returns an error."""
 
 
+DEFAULT_API_VERSION = "v3"
+
+
 class PetiteAPI:
-    def __init__(self, base_url: str, timeout: float = 120.0, api_version: str = "v2") -> None:
+    def __init__(self, base_url: str, timeout: float = 120.0, api_version: str = DEFAULT_API_VERSION) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.api_version = api_version
@@ -210,7 +213,7 @@ def _server(api: PetiteAPI) -> FastMCP:
 
     @server.tool()
     async def resolve_handles(session_id: str, handle_ids: list[str], page_id: str = "") -> str:
-        """Resolve handles. c1 lists filters/sort; v1 lists sizes; scroll advances."""
+        """Resolve handles. V3: c1 filters/sort, v1 sizes, reload alone refreshes. scroll advances."""
         if not handle_ids or len(handle_ids) > 20:
             return "[error:INVALID_RESOLVE_REQUEST] Supply 1–20 handles."
         return await page_request(
@@ -335,7 +338,8 @@ def main() -> None:
         help="Petite Browser API base URL",
     )
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--api-version", choices=("v2", "v3"), default="v2")
+    parser.add_argument("--api-version", choices=("v2", "v3"), default=DEFAULT_API_VERSION,
+                        help="Browser API version (default: %(default)s)")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http"),

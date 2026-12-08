@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import os
 import json
 import re
@@ -13,7 +13,8 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from .browser import Viewport
-from .control_groups import ACTION_PATTERN, FILTERS, PRODUCT_DESTINATIONS, REGIONS, filter_controls, filter_summary
+from .action_observer import LOAD_EVIDENCE, incomplete_reason, observe_action
+from .control_groups import ACTION_PATTERN, FILTERS, REGIONS, filter_controls, filter_summary
 from .overlays import REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
 from .v2_service import (
     V2ConfirmationRequiredError,
@@ -399,7 +400,7 @@ def create_app() -> FastAPI:
         rows = await page.evaluate(OVERLAY_SCAN, None)
         sizes = await page.evaluate(REACHABLE_SIZES, True)
         if await filter_controls(session):
-            markdown = "Filters & sort: resolve [c1]\n\n" + markdown
+            markdown = "Filters & sort: resolve_handles [c1]\n\n" + markdown
         if sizes:
             markdown = "Sizes: resolve [v1]\n\n" + markdown
         if not rows:
@@ -597,8 +598,28 @@ def create_app() -> FastAPI:
 
     @app.post("/v3/pages/{page_id}/resolve", response_class=PlainTextResponse)
     async def v3_resolve(page_id: str, payload: ResolveQueryInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        from playwright.async_api import Error as PlaywrightError
+
+        service = request.app.state.v3_session_service
         try:
-            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            session = await service.get(x_session_id, page_id)
+            if "reload" in payload.ids:
+                if payload.ids != ["reload"]:
+                    raise ValueError("Resolve reload alone.")
+                browser = session.browser
+                page = browser.page
+                session.pending_filter_evidence = None
+                before = await page.evaluate(LOAD_EVIDENCE)
+                result = await page.reload(wait_until="domcontentloaded", timeout=15_000)
+                await browser.wait_for_content_settle(timeout_ms=8_000, poll_ms=250, stable_polls=3)
+                markdown = await service.refresh_after_action(session)
+                after = await page.evaluate(LOAD_EVIDENCE)
+                reason = incomplete_reason(before, after)
+                if result is not None and result.status >= 400:
+                    reason = f"Reload returned HTTP {result.status}."
+                note = f"[incomplete] {reason}\n\n" if reason else ""
+                return PlainTextResponse(note + await overlay_page_markdown(session, markdown),
+                                         media_type="text/markdown", headers=v2_headers(session))
             ids = [handle for handle in payload.ids if handle not in {"v1", "c1"}]
             markdown = ""
             if "c1" in payload.ids:
@@ -617,6 +638,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="[error:UNKNOWN_ELEMENT_ID]") from error
         except ValueError as error:
             raise HTTPException(status_code=422, detail="[error:INVALID_RESOLVE_REQUEST]") from error
+        except PlaywrightError as error:
+            raise HTTPException(status_code=503, detail="[error:RELOAD_UNAVAILABLE]") from error
 
     @app.post("/v3/pages/{page_id}/search/{search_id}", response_class=PlainTextResponse)
     async def v3_site_search(page_id: str, search_id: str, payload: SiteSearchInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
@@ -638,7 +661,10 @@ def create_app() -> FastAPI:
     @app.get("/v3/pages/{page_id}/search", response_class=PlainTextResponse)
     async def v3_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
-            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            service = request.app.state.v3_session_service
+            session = await service.get(x_session_id, page_id)
+            if not query.strip() or len(" ".join(query.split())) > 120:
+                raise ValueError("invalid query")
             if query.strip().casefold() in {
                 "size", "sizes", "product size", "product sizes", "bottle size",
                 "bottle sizes", "size options", "available sizes", "size availability",
@@ -648,7 +674,9 @@ def create_app() -> FastAPI:
                 if sizes:
                     return PlainTextResponse(sizes + "\n", media_type="text/markdown",
                                              headers=v2_headers(session))
-            markdown = await request.app.state.v3_session_service.text_search(x_session_id, page_id, query)
+            markdown = await service.section_search(session, query)
+            if not markdown:
+                markdown = await service.text_search(x_session_id, page_id, query)
             if markdown.rstrip().endswith("No matching page content."):
                 matches = await request.app.state.v3_session_service.product_link_search(session, query)
                 if matches:
@@ -701,9 +729,12 @@ def create_app() -> FastAPI:
         from playwright.async_api import Error as PlaywrightError
 
         service = request.app.state.v3_session_service
+        stack = AsyncExitStack()
         try:
             session = await service.get(x_session_id, page_id)
             page = session.browser.page
+            before_load = None
+            observer = await stack.enter_async_context(observe_action(page))
             if action == "back":
                 url = page.url
                 response = await page.go_back(wait_until="domcontentloaded", timeout=15000)
@@ -717,8 +748,14 @@ def create_app() -> FastAPI:
                     if element is None:
                         raise HTTPException(409, "[error:CONTROL_UNAVAILABLE]")
                     kind = action[0]
-                    previous_url = page.url
-                    previous_products = await page.evaluate(PRODUCT_DESTINATIONS) if kind == "a" else None
+                    if kind == "k" and (session.pending_filter_evidence is None
+                                        or session.pending_filter_evidence[0] != page.url):
+                        session.pending_filter_evidence = (page.url, await page.evaluate(LOAD_EVIDENCE))
+                    elif kind == "a":
+                        baseline = session.pending_filter_evidence
+                        session.pending_filter_evidence = None
+                        before_load = (baseline[1] if baseline and baseline[0] == page.url
+                                       else await page.evaluate(LOAD_EVIDENCE))
                     if kind == "s":
                         select = await element.evaluate_handle("el => el.closest('select')")
                         try:
@@ -743,30 +780,26 @@ def create_app() -> FastAPI:
                         verified = False
                 finally:
                     await handle.dispose()
-                if kind == "a":
-                    changed = ("(before) => {const after = (" + PRODUCT_DESTINATIONS + ")(); "
-                               "return after.length && JSON.stringify(after) !== JSON.stringify(before);}")
-                    changed_message = ("Product list changed." if previous_products else "Product list loaded.")
-                    try:
-                        await page.wait_for_function(changed, arg=previous_products, timeout=7000)
-                        message = changed_message + " Check results.\n\n"
-                    except PlaywrightError:
-                        message = "Apply clicked. Product list change unverified.\n\n"
-                        # Some client-side updates change the collection URL but leave an empty grid.
-                        # Retry the resulting GET once, without repeating the control action.
-                        if (page.url.split("/", 3)[:3] == previous_url.split("/", 3)[:3] and
-                                not await page.evaluate(PRODUCT_DESTINATIONS)):
-                            try:
-                                await page.goto(page.url, wait_until="domcontentloaded", timeout=12000)
-                                await page.wait_for_function(changed, arg=previous_products, timeout=9000)
-                                message = changed_message + " Refreshed the page. Check results.\n\n"
-                            except PlaywrightError:
-                                pass
-                else:
-                    message = "Control updated.\n\n" if verified else "Control state unverified.\n\n"
+                message = ("Apply clicked.\n\n" if kind == "a" else
+                           "Control updated.\n\n" if verified else "Control state unverified.\n\n")
             else:
                 raise HTTPException(422, "[error:INVALID_ACTION]")
+            changed, added, removed = await observer.wait()
             markdown = await service.refresh_after_action(session)
+            if before_load is not None:
+                reason = incomplete_reason(before_load, await page.evaluate(LOAD_EVIDENCE))
+                if reason:
+                    hint = ""
+                    url = page.url.split("#", 1)[0]
+                    if url not in session.reload_suggested:
+                        session.reload_suggested.add(url)
+                        hint = " To retry, use resolve_handles [reload]."
+                    message += f"[incomplete] {reason}{hint}\n\n"
+            if not changed and action != "back":
+                message += "No visible change detected.\n\n"
+            if action.startswith("a") or (action != "back" and page.url != observer.url) or len(added) + len(removed) > 8 and not action.startswith("g"):
+                return PlainTextResponse(message + await overlay_page_markdown(session, markdown),
+                                         media_type="text/markdown", headers=v2_headers(session))
             if action != "back":
                 if action.startswith("g"):
                     if not await page.evaluate(REGIONS, True) and not verified:
@@ -776,6 +809,9 @@ def create_app() -> FastAPI:
                     message = "Panel opened.\n\n"
                 detail = filter_summary(await filter_controls(session),
                                         lambda href, label: service._register_link(session, href, label))
+                if added and not action.startswith("g"):
+                    detail += "\nNewly visible:\n" + "".join(
+                        f"- {line.replace('[', '&#91;')}\n" for line in added[:5])
                 return PlainTextResponse(f"[page:{session.page.id}]\n{message}{detail}",
                                          media_type="text/markdown", headers=v2_headers(session))
             return PlainTextResponse(message + await overlay_page_markdown(session, markdown),
@@ -786,6 +822,8 @@ def create_app() -> FastAPI:
             raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
         except PlaywrightError as error:
             raise HTTPException(409, "[error:ACTION_NOT_VERIFIED]") from error
+        finally:
+            await stack.aclose()
 
     @app.delete("/v3/sessions/{session_id}", response_class=PlainTextResponse)
     async def v3_delete(session_id: str, request: Request):

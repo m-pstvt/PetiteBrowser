@@ -232,6 +232,8 @@ class V2Session:
     link_ids_by_url: dict[str, str] = field(default_factory=dict)
     introduced_links: set[str] = field(default_factory=set)
     phrases: dict[str, str] = field(default_factory=dict)
+    reload_suggested: set[str] = field(default_factory=set)
+    pending_filter_evidence: tuple[str, dict[str, Any]] | None = None
 
 
 class V2SessionService:
@@ -739,8 +741,6 @@ class V2SessionService:
     async def refresh_after_action(self, session: V2Session) -> str:
         """Rebuild handles after an interaction changes the browser state."""
         browser = session.browser
-        if hasattr(browser, "wait_for_content_settle"):
-            await browser.wait_for_content_settle(timeout_ms=4000, poll_ms=200, stable_polls=2)
         session.revision += 1
         session.page = await self._render(session, browser.page.url)
         return self._markdown(session)
@@ -1043,6 +1043,77 @@ class V2SessionService:
             handle = self._register_link(session, href, label or slug)
             lines.append(f"- {label or slug} [{handle}] · {slug}")
         return "Product link matches\n" + "\n".join(lines) + "\n" if lines else ""
+
+    async def section_search(self, session: V2Session, query: str) -> str:
+        """Find an on-page heading and the first paragraph it introduces."""
+        page = getattr(session.browser, "page", None)
+        if page is None:
+            return ""
+        rows = await page.evaluate(r"""() => {
+            const root = document.querySelector('main,[role=main],article') || document.body;
+            const stack = [], rows = [];
+            const clean = text => text.replace(/\s+/g, ' ').trim();
+            let current;
+            for (const el of root.querySelectorAll('h1,h2,h3,h4,h5,h6,p')) {
+                if (el.closest('nav,aside,footer,[aria-hidden=true]') ||
+                    !el.checkVisibility({checkVisibilityCSS:true})) continue;
+                if (el.tagName === 'P') {
+                    if (current && !current.text) current.text = clean(el.innerText).slice(0, 4000);
+                    continue;
+                }
+                const level = Number(el.tagName.slice(1));
+                const heading = el.cloneNode(true);
+                heading.querySelectorAll('button,.mw-editsection,[aria-hidden=true]').forEach(node => node.remove());
+                const title = clean(heading.textContent);
+                if (!title) continue;
+                while (stack.length && stack.at(-1).level >= level) stack.pop();
+                current = {title, level, parents: stack.map(row => row.title), text:''};
+                stack.push(current);
+                rows.push(current);
+                if (rows.length >= 400) break;
+            }
+            return rows;
+        }""")
+        def tokens(value):
+            return set(re.findall(r"\w+", value.casefold()))
+
+        normalized = " ".join(query.casefold().split())
+        query_terms = tokens(query) - {"section", "edit", "the", "in", "under", "of"}
+        page_terms = tokens(session.page.title)
+        matches = []
+        for row in rows:
+            title = row["title"]
+            if not row["text"]:
+                continue
+            exact = title.casefold() == normalized
+            heading_terms = tokens(title)
+            context_terms = page_terms | tokens(" ".join(row["parents"])) | heading_terms
+            if exact or (heading_terms and heading_terms <= query_terms <= context_terms
+                         and (len(heading_terms) >= 2 or len(query_terms) > 1)):
+                matches.append((exact, len(heading_terms), row))
+        if not matches:
+            return ""
+        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        lines = ["Local sections" if matches[0][0] else "Local sections (partial match)"]
+        related = {}
+        for _, _, row in matches[:3]:
+            title = row["title"]
+            text = row["text"]
+            handle = next((key for key, value in session.page.text.items() if value == text), "")
+            if not handle:
+                handle = f"t{session.next_text}"
+                session.next_text += 1
+                session.page.text[handle] = text
+            excerpt, *_ = word_excerpt(text, 0, 45)
+            breadcrumb = " → ".join([*row["parents"][-2:], title]).replace("[", "&#91;")
+            lines.extend((f"- {breadcrumb} [{handle}]", f"  {excerpt.replace('[', '&#91;')}"))
+            for key, label in session.page.link_labels.items():
+                if label.casefold() == title.casefold() and "#" not in session.page.links.get(key, ""):
+                    related[key] = label
+        if related:
+            lines.append("Related links (leave this page)")
+            lines.extend(f"- {label.replace('[', '&#91;')} [{key}]" for key, label in list(related.items())[:2])
+        return "\n".join(lines) + "\n"
 
     async def text_search(self, session_id: str, page_id: str, query: str) -> str:
         """Search the complete stored page model, including offscreen text and metadata."""
