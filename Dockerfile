@@ -6,6 +6,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Playwright's bundled Node needs libatomic before it can install Chromium deps.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install the package first, then the matching Playwright Chromium browser.
 COPY pyproject.toml README.md LICENSE llm.md ./
 COPY petite_browser ./petite_browser
