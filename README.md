@@ -23,9 +23,10 @@ items, and lower viewports can be requested on demand.
 
 ## Benchmark snapshot
 
-Five stable read-only tasks were run with the same prompts and pages. The
-current snapshot shows that Petite Browser preserved task accuracy while using
-26–55% fewer model tokens than the Jina Reader arm for the same model.
+This earlier read-only benchmark predates the V3 MCP default. Five tasks were
+run with the same prompts and pages. On this set, Petite Browser used 26–55%
+fewer model tokens than the Jina Reader arm for the same model, with comparable
+or better task accuracy. These results do not measure V3 MCP.
 
 | Arm / model | Correct | Model tokens | Model cost (¢) |
 |---|---:|---:|---:|
@@ -228,11 +229,10 @@ data you process.
 
 ## Project status
 
-This 0.1 release is experimental and focused on low-token reading and basic
-navigation. A local MCP server is included for agent clients. It exposes reading and
-navigation tools over stdio; form submission and other consequential actions
-remain deliberately restricted. More extensive interaction support may be added
-in future versions.
+Petite Browser is experimental and reading-first. The local MCP server
+supports navigation and selected page controls over stdio, including filters
+and sorting, dismissing supported dialogs, and reloading on demand. Form
+submission and other consequential actions remain deliberately restricted.
 
 ## License
 
