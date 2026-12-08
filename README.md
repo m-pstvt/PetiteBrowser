@@ -1,5 +1,7 @@
 # Petite Browser
 
+<!-- mcp-name: io.github.m-pstvt/petite-browser -->
+
 Petite Browser is a free and open-source, Markdown-first browser layer for LLM
 agents. It is designed for reading web pages and navigating them with a small,
 focused context rather than exposing an entire rendered page at once.
@@ -102,6 +104,17 @@ To run the local MCP adapter after the API is running:
 Configure your MCP client to launch `petite-browser-mcp` over stdio. It uses
 the V3 browser API by default; pass `--api-version v2` to use the previous
 reading-only interface.
+
+For a published Python package release, an MCP client can run the adapter
+without installing Chromium on the client machine:
+
+```bash
+uvx petite-browser --server http://127.0.0.1:8000
+```
+
+Start the Docker API first. Replace the URL with the backend address reachable
+from the MCP client, or set `PETITE_SERVER` in the client's environment. The
+adapter speaks stdio; the API port is not an MCP endpoint.
 
 To run the offline MCP release checks, install Playwright Chromium and run:
 

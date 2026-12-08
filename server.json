@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.m-pstvt/petite-browser",
+  "title": "Petite Browser",
+  "description": "Token-efficient reading and navigation for agents. Requires a self-hosted Petite Browser API.",
+  "repository": {
+    "url": "https://github.com/m-pstvt/PetiteBrowser",
+    "source": "github"
+  },
+  "version": "0.1.4",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "petite-browser",
+      "version": "0.1.4",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PETITE_SERVER",
+          "description": "HTTP URL of your running Petite Browser API, reachable from the MCP client.",
+          "default": "http://127.0.0.1:8000",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

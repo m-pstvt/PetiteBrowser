@@ -59,3 +59,25 @@ The package version is maintained in `pyproject.toml`. For a release:
 5. push the branch and tag to GitHub.
 
 The tag-triggered workflow publishes the corresponding Docker image to GHCR.
+
+## Publishing the MCP package
+
+Keep the package version in `pyproject.toml`, both version fields in
+`server.json`, and the release tag in sync. The public PyPI package and MCP
+Registry entry are separate from the Docker backend image.
+
+1. Build the wheel and source distribution with `uv build`. Configure an MCP
+   client to run `uvx --from /path/to/petite_browser-VERSION-py3-none-any.whl
+   petite-browser --server http://127.0.0.1:8000` and open a page.
+2. Publish the distributions to the official PyPI project `petite-browser`
+   using authorized PyPI credentials. Never commit credentials.
+3. After PyPI makes the new version available, use the official
+   [MCP Registry publisher](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/quickstart.mdx)
+   to authenticate as the GitHub namespace owner and submit the manifest:
+
+   ```bash
+   mcp-publisher login github
+   mcp-publisher publish server.json
+   ```
+
+The Registry entry documents the stdio adapter, not a hosted HTTP browser.

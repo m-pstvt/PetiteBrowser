@@ -10,6 +10,7 @@ Run locally over stdio:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import warnings
 from typing import Any
@@ -334,8 +335,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--server",
-        default="http://127.0.0.1:8000",
-        help="Petite Browser API base URL",
+        default=os.environ.get("PETITE_SERVER") or "http://127.0.0.1:8000",
+        help="Petite Browser API base URL (overrides PETITE_SERVER)",
     )
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--api-version", choices=("v2", "v3"), default=DEFAULT_API_VERSION,
