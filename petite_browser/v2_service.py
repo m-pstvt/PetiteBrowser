@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from .access_block import BLOCK_MESSAGES
 from .browser import BrowserSession, Viewport
 from .page_map import PageMap, PageMapBlock, PageMapItem, item_details
 from .patterns import find_repeated_patterns
@@ -213,6 +214,7 @@ class V2Page:
     searches: dict[str, dict[str, Any]] = field(default_factory=dict)
     ax_tree: dict[str, Any] = field(default_factory=dict)
     page_graph: PageGraph | None = None
+    access_block: str | None = None
 
 
 @dataclass
@@ -435,6 +437,11 @@ class V2SessionService:
 
     async def _render(self, session: V2Session, url: str) -> V2Page:
         browser = session.browser
+        if hasattr(browser, "access_block"):
+            blocked = await browser.access_block()
+            if blocked in BLOCK_MESSAGES:
+                session.watch_activity = BLOCK_MESSAGES[blocked]
+                return V2Page(f"p{session.revision}", url, "Access blocked", access_block=blocked)
         geometry = await browser.content_geometry(max_nodes=5000)
         # AXTree is captured once per rendered revision and used only as a
         # semantic fallback. Geometry still controls ordering and visibility.
@@ -705,7 +712,33 @@ class V2SessionService:
                       controls, forms, control_groups, page_map, geometry, navigation, {}, {}, searches, ax_tree, page_graph)
 
     def _markdown(self, session: V2Session) -> str:
+        if session.page.access_block:
+            reason = BLOCK_MESSAGES[session.page.access_block]
+            return (f"[blocked] {reason}\n\n[session:{session.id}]\n"
+                    f"[page:{session.page.id}]\n[revision:{session.revision}]\n")
         return self._projection_markdown(session)
+
+    async def _prepare_navigation(self, browser) -> None:
+        """Do not wait for content or interact with a known access challenge."""
+        probe = getattr(browser, "access_block", None)
+        if probe and await probe():
+            return
+        if not self._preserve_overlays:
+            await browser.dismiss_transient_overlays()
+        elif hasattr(browser, "reject_optional_cookies"):
+            await browser.reject_optional_cookies()
+        if hasattr(browser, "wait_for_content_settle"):
+            state = await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
+            if isinstance(state, dict) and state.get("access_block"):
+                return
+        if probe and await probe():
+            return
+        if self._preserve_overlays and hasattr(browser, "reject_optional_cookies"):
+            await browser.reject_optional_cookies()
+        hydration = await browser.hydrate_lazy_content()
+        await self._settle_after_hydration(browser, hydration)
+        if hasattr(browser, "force_same_tab"):
+            await browser.force_same_tab()
 
     async def create(self, *, url: str, viewport: Viewport | None = None) -> tuple[V2Session, str]:
         browser = self._browser_factory(viewport=viewport) if viewport else self._browser_factory()
@@ -717,23 +750,13 @@ class V2SessionService:
                                 started_at=now)
             self._sessions[session.id] = session
             final_url = await browser.navigate(url)
-            if not self._preserve_overlays:
-                await browser.dismiss_transient_overlays()
-            elif hasattr(browser, "reject_optional_cookies"):
-                await browser.reject_optional_cookies()
-            if hasattr(browser, "wait_for_content_settle"):
-                await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
-            if self._preserve_overlays and hasattr(browser, "reject_optional_cookies"):
-                await browser.reject_optional_cookies()
-            hydration = await browser.hydrate_lazy_content()
-            await self._settle_after_hydration(browser, hydration)
-            if hasattr(browser, "force_same_tab"):
-                await browser.force_same_tab()
+            await self._prepare_navigation(browser)
             session.page = await self._render(session, final_url)
-            if hasattr(browser, "reset_viewport"):
+            if not session.page.access_block and hasattr(browser, "reset_viewport"):
                 await browser.reset_viewport()
             session.last_activity_at = self._now()
-            session.watch_activity = "Opened page"
+            if not session.page.access_block:
+                session.watch_activity = "Opened page"
             return session, self._markdown(session)
         except (Exception, asyncio.CancelledError):
             if session is not None:
@@ -760,7 +783,8 @@ class V2SessionService:
     async def refresh_after_action(self, session: V2Session) -> str:
         """Rebuild handles after an interaction changes the browser state."""
         browser = session.browser
-        if self._preserve_overlays and hasattr(browser, "reject_optional_cookies"):
+        probe = getattr(browser, "access_block", None)
+        if self._preserve_overlays and hasattr(browser, "reject_optional_cookies") and not (probe and await probe()):
             await browser.reject_optional_cookies()
         session.revision += 1
         session.page = await self._render(session, browser.page.url)
@@ -777,21 +801,10 @@ class V2SessionService:
         destination = f"{parsed.scheme}://{parsed.hostname}{parsed.path}" if parsed.hostname else "link"
         session.watch_activity = f"Following {destination[:160]}"
         final_url = await session.browser.navigate(target)
-        if not self._preserve_overlays:
-            await session.browser.dismiss_transient_overlays()
-        elif hasattr(session.browser, "reject_optional_cookies"):
-            await session.browser.reject_optional_cookies()
-        if hasattr(session.browser, "wait_for_content_settle"):
-            await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
-        if self._preserve_overlays and hasattr(session.browser, "reject_optional_cookies"):
-            await session.browser.reject_optional_cookies()
-        hydration = await session.browser.hydrate_lazy_content()
-        await self._settle_after_hydration(session.browser, hydration)
-        if hasattr(session.browser, "force_same_tab"):
-            await session.browser.force_same_tab()
+        await self._prepare_navigation(session.browser)
         session.revision += 1
         session.page = await self._render(session, final_url)
-        if hasattr(session.browser, "reset_viewport"):
+        if not session.page.access_block and hasattr(session.browser, "reset_viewport"):
             await session.browser.reset_viewport()
         return session, self._markdown(session)
 
@@ -810,6 +823,10 @@ class V2SessionService:
             result = await session.browser.execute_search(control, query)
         except Exception as error:
             raise V2SearchUnavailableError("SEARCH_UNAVAILABLE") from error
+        if result.get("access_block"):
+            session.revision += 1
+            session.page = await self._render(session, result.get("url") or session.browser.page.url)
+            return session, self._markdown(session)
         if not result.get("changed"):
             raise V2SearchUnavailableError("SEARCH_NO_RESULT_CHANGE")
         final_url = result.get("url") or session.page.url

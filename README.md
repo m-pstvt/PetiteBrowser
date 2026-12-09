@@ -65,6 +65,10 @@ rejection or an identifiable set of optional settings. It leaves ambiguous
 consent banners and other dialogs visible for inspection instead of accepting
 optional cookies automatically.
 
+Recognized Cloudflare challenge or denial pages return a short `[blocked]`
+message rather than an empty page or a long content wait. Petite Browser
+reports the restriction without attempting to solve it.
+
 Search engines may restrict automated traffic. Use a search provider or search
 API for discovery, then use Petite Browser to navigate and read the resulting
 pages.
@@ -86,7 +90,7 @@ The Markdown response uses short handles for follow-up actions:
 | `scroll` | Load the next viewport |
 | `fm` / `fh` | Retrieve diagnostic full Markdown or HTML |
 
-The compact agent instructions are in [`llm.md`](llm.md).
+Use [`AGENTS.md`](AGENTS.md) for MCP and [`llm.md`](llm.md) for direct V2 HTTP.
 
 ## Quick start with Docker
 

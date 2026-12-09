@@ -12,7 +12,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the package first, then the matching Playwright Chromium browser.
-COPY pyproject.toml README.md LICENSE llm.md ./
+COPY pyproject.toml README.md LICENSE llm.md AGENTS.md ./
 COPY petite_browser ./petite_browser
 COPY benchmark ./benchmark
 RUN pip install --no-cache-dir . \

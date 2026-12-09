@@ -8,9 +8,11 @@
   <h1>Local archive</h1>
   <p>Read reports and notes from the local astronomy club.</p>
   <a href="/article.html">Observatory opening report</a>
+  <a href="/challenge.html" id="restricted" hidden>Restricted report</a>
 </main>
 <script>
   const query = new URLSearchParams(location.search).get('q');
+  if (location.search === '?show=restricted') document.querySelector('#restricted').hidden = false;
   if (query) {
     document.title = 'Archive search results';
     document.querySelector('h1').textContent = 'Search results for ' + query;

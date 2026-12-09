@@ -6,7 +6,8 @@ from dataclasses import dataclass
 import re
 from time import monotonic
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urldefrag, urlparse
+from .access_block import DETECT_CLOUDFLARE
 from .cookie_consent import ACCEPT_COOKIES_SCRIPT, REJECT_COOKIE_CONTROL
 
 
@@ -35,6 +36,7 @@ class BrowserSession:
         self.context: Any | None = None
         self.page: Any | None = None
         self._owns_playwright = False
+        self._challenge_response_url: str | None = None
 
     async def open(self, *, playwright: Any | None = None) -> "BrowserSession":
         """Start an isolated Chromium context, or use an injected Playwright handle."""
@@ -50,7 +52,40 @@ class BrowserSession:
         self._browser = await self._playwright.chromium.launch(headless=True)
         self.context = await self._browser.new_context(viewport=self.viewport.as_playwright())
         self.page = await self.context.new_page()
+        if hasattr(self.page, "on"):
+            self.page.on("response", self._observe_document_response)
         return self
+
+    def _observe_document_response(self, response) -> None:
+        if not response.request.is_navigation_request():
+            return
+        from playwright.async_api import Error
+        try:
+            if self.page is not None and response.frame == self.page.main_frame:
+                # Ordinary Cloudflare-proxied pages do not set this header.
+                self._challenge_response_url = (
+                    urldefrag(response.url).url if response.headers.get("cf-mitigated") == "challenge" else None
+                )
+        except Error:
+            # A navigation request can outlive a detached frame.
+            return
+
+    def _challenge_header(self) -> bool:
+        return self._challenge_response_url is not None and self.page is not None and (
+            self._challenge_response_url == urldefrag(self.page.url).url
+        )
+
+    async def access_block(self) -> str | None:
+        if self.page is None:
+            return None
+        if self._challenge_header():
+            return "human-verification"
+        from playwright.async_api import Error
+        try:
+            result = await self.page.evaluate(DETECT_CLOUDFLARE)
+        except Error:
+            return None
+        return result if result in ("human-verification", "access-denied") else None
 
     async def navigate(self, url: str, *, timeout_ms: int = 30_000) -> str:
         """Navigate the current page and return its final URL after initial load."""
@@ -65,7 +100,11 @@ class BrowserSession:
         """Return a compact readiness/signature snapshot of rendered content."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
+        if self._challenge_header():
+            return {"supported": True, "access_block": "human-verification"}
         data = await self.page.evaluate(r"""() => {
+            const accessBlock = (""" + DETECT_CLOUDFLARE + r""")();
+            if (accessBlock) return {supported:true, access_block:accessBlock};
             const clean = value => (value || '').replace(/\s+/g, ' ').trim();
             const primary = document.querySelector('main, [role="main"], article');
             const root = primary || document.body;
@@ -197,6 +236,9 @@ class BrowserSession:
         stable = 0
         changed = baseline is None
         while True:
+            if state.get("access_block"):
+                return {**state, "settled": False, "timed_out": False,
+                        "elapsed_ms": round((monotonic() - started) * 1000)}
             signature = state.get("signature") or ""
             if baseline is not None and signature != baseline:
                 changed = True
@@ -903,7 +945,11 @@ class BrowserSession:
         timeout_ms = max(1_000, min(int(timeout_ms), 60_000))
         started = monotonic()
         while True:
+            if self._challenge_header():
+                return {"access_block": "human-verification", "settled": False, "timed_out": False}
             state = await self.page.evaluate(r"""() => {
+                const accessBlock = (""" + DETECT_CLOUDFLARE + r""")();
+                if (accessBlock) return {access_block:accessBlock};
                 const clean = value => (value || '').replace(/\s+/g, ' ').trim();
                 const root = document.querySelector('main, [role="main"], article') || document.body;
                 const path = location.pathname.toLowerCase();
@@ -921,6 +967,8 @@ class BrowserSession:
                 const ready = empty || (isEpa ? epa >= 2 : cards >= 2 || (links >= 3 && text.length > 120));
                 return {applicable: true, ready, count};
             }""")
+            if state.get("access_block"):
+                return {**state, "settled": False, "timed_out": False}
             if not state.get("applicable") or state.get("ready"):
                 return {**state, "settled": True, "timed_out": False, "elapsed_ms": round((monotonic() - started) * 1000)}
             elapsed = (monotonic() - started) * 1000
@@ -1074,13 +1122,17 @@ class BrowserSession:
             else:
                 submit_error = True
         if before_state.get("supported"):
-            await self.wait_for_content_settle(
+            settled = await self.wait_for_content_settle(
                 previous_signature=before_state.get("signature"),
                 timeout_ms=60_000,
                 poll_ms=250,
                 stable_polls=3,
             )
-            await self.wait_for_search_results(timeout_ms=60_000)
+            blocked = settled.get("access_block")
+            if not blocked:
+                blocked = (await self.wait_for_search_results(timeout_ms=60_000)).get("access_block")
+            if blocked:
+                return {"url": self.page.url, "changed": True, "access_block": blocked}
         else:
             await self.page.wait_for_timeout(500)
         after_text = await self.page.evaluate("""() => (document.querySelector('main, [role=main], article')?.innerText || document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 5000)""")
@@ -1129,13 +1181,17 @@ class BrowserSession:
                 if fallback_url != before_url:
                     await self.navigate(fallback_url)
                     if before_state.get("supported"):
-                        await self.wait_for_content_settle(
+                        settled = await self.wait_for_content_settle(
                             previous_signature=before_state.get("signature"),
                             timeout_ms=60_000,
                             poll_ms=250,
                             stable_polls=3,
                         )
-                        await self.wait_for_search_results(timeout_ms=60_000)
+                        blocked = settled.get("access_block")
+                        if not blocked:
+                            blocked = (await self.wait_for_search_results(timeout_ms=60_000)).get("access_block")
+                        if blocked:
+                            return {"url": self.page.url, "changed": True, "access_block": blocked}
                     after_url = self.page.url
                     changed = after_url != before_url
                 else:

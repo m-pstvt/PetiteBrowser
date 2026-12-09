@@ -404,15 +404,17 @@ def create_app() -> FastAPI:
     # Experimental V3 façade. It deliberately reuses the V2 Markdown/action
     # protocol so clients can compare engines without learning new handles.
     async def overlay_page_markdown(session, markdown):
+        if session.page.access_block:
+            return markdown
         page = getattr(session.browser, "page", None)
         if page is None:
             return markdown
         rows = await page.evaluate(OVERLAY_SCAN, None)
         drafts = await page.evaluate(FORMS, {})
         if drafts:
-            markdown += "\nDraft forms (resolve_handles): " + " · ".join(
+            markdown = "Draft forms (resolve_handles): " + " · ".join(
                 f"{draft_label(form['label'])} [{form['id']}]" for form in drafts
-            ) + "\n"
+            ) + "\n\n" + markdown
         sizes = await page.evaluate(REACHABLE_SIZES, True)
         if await filter_controls(session):
             markdown = "Filters & sort: resolve_handles [c1]\n\n" + markdown
@@ -420,7 +422,7 @@ def create_app() -> FastAPI:
             markdown = "Sizes: resolve [v1]\n\n" + markdown
         if not rows:
             return markdown
-        return "## Overlays\n\n" + overlay_summary(rows) + "\n\n" + markdown
+        return "## Overlays (use overlay)\n\n" + overlay_summary(rows) + "\n\n" + markdown
 
     @app.post("/v3/sessions", response_class=PlainTextResponse, status_code=201)
     async def v3_create_session(payload: CreateSessionInput, request: Request):
@@ -458,6 +460,8 @@ def create_app() -> FastAPI:
             raise HTTPException(410, "[error:SESSION_EXPIRED]") from error
         except ValueError as error:
             raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
+        if session.page.access_block:
+            return PlainTextResponse(service._markdown(session), headers=v2_headers(session))
         page = session.browser.page
         message = ""
         try:
@@ -906,6 +910,8 @@ def create_app() -> FastAPI:
         try:
             session = await service.get(x_session_id, page_id)
             page = session.browser.page
+            if session.page.access_block and action != "back":
+                return PlainTextResponse(service._markdown(session), headers=v2_headers(session))
             before_load = None
             observer = await stack.enter_async_context(observe_action(page))
             if BUTTON_ID.fullmatch(action) or re.fullmatch(OVERLAY_ACTION_PATTERN, action):

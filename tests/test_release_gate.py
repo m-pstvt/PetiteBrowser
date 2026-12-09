@@ -32,9 +32,24 @@ def servers():
     root = Path(__file__).parent / "fixtures" / "release"
 
     class FixtureHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/?q=blocked":
+                self.send_response(302)
+                self.send_header("Location", "/challenge.html")
+                self.end_headers()
+                return
+            super().do_GET()
+
+        def end_headers(self):
+            if self.path == "/header-challenge":
+                self.send_header("cf-mitigated", "challenge")
+            super().end_headers()
+
         def translate_path(self, path):
             if path in {"/debugger-test", "/watch"}:
                 return str(Path(__file__).resolve().parents[1] / "benchmark" / "browse_page.html")
+            if path == "/header-challenge":
+                return str(root / "ordinary-article.html")
             return super().translate_path(path)
 
     fixtures = ThreadingHTTPServer(
@@ -127,6 +142,35 @@ def test_site_search(servers, version):
             assert "14 March 1986" in await call("follow_link", link_id=link)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("/challenge.html", "[blocked] Cloudflare human verification required."),
+    ("/header-challenge", "[blocked] Cloudflare human verification required."),
+    ("/access-denied.html", "[blocked] Cloudflare denied access."),
+    ("/ordinary-article.html", "Ordinary article"),
+])
+def test_cloudflare_detection(servers, path, expected):
+    async def run():
+        async with journey(servers, path) as (opened, call):
+            assert expected in opened, opened
+            if expected.startswith("[blocked]"):
+                assert "Draft forms" not in opened and "synthetic-fixture" not in opened
+                assert expected in await call("get_page")
+    asyncio.run(asyncio.wait_for(run(), timeout=12))
+
+
+def test_cloudflare_follow_and_site_search(servers):
+    async def run():
+        async with journey(servers, "/?show=restricted") as (opened, call):
+            link = handle(opened, r"Restricted report.*?\[(l\d+)")
+            followed = await call("follow_link", link_id=link)
+            assert followed.startswith("[blocked]") and "[page:p2]" in followed
+        async with journey(servers, "/") as (opened, call):
+            search = handle(opened, r"\[(q\d+)\]")
+            results = await call("site_search", search_id=search, query="blocked")
+            assert results.startswith("[blocked]") and "[page:p2]" in results
+    asyncio.run(asyncio.wait_for(run(), timeout=15))
 
 
 def test_stacked_overlays(servers):
@@ -266,6 +310,7 @@ def test_reviewed_form_button(servers, monkeypatch):
 def test_agent_owned_lookup_and_price_comparison(servers):
     async def run():
         async with journey(servers, "/tyre-lookup.html") as (opened, call):
+            assert opened.startswith("Draft forms (resolve_handles):")
             form = handle(opened, r"Vehicle lookup \[(f[\w-]+)\]")
             draft = await call("resolve_handles", handle_ids=[form])
             reg = handle(draft, r"Registration \[(e[\w-]+)\]")
@@ -274,7 +319,7 @@ def test_agent_owned_lookup_and_price_comparison(servers):
             filled = await call("fill_form", form_id=form, values={reg:"TEST123", postcode:"TE1 2ST"})
             assert filled.count("edited; retained") == 2, filled
             clicked = await call("browser_action", action=button)
-            assert "Tyre Size Options" in clicked
+            assert "Overlays (use overlay)" in clicked and "Tyre Size Options" in clicked
             dialog = await call("overlay")
             option = handle(dialog, r"165/60 R14 75H[^\n]+\[click:(o[\w-]+)\]")
             prices = await call("browser_action", action=option)
