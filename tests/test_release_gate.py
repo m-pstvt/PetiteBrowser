@@ -195,7 +195,7 @@ def test_draft_forms(servers):
             name = handle(draft, r"Name \[(e[\w-]+)\]")
             email = handle(draft, r"Email \[(e[\w-]+)\]")
             date = handle(draft, r"Start date \[(e[\w-]+)\]")
-            assert "leave this alone" not in draft and "Submit (unavailable)" in draft
+            assert "leave this alone" not in draft and "Submit [j" in draft
             invalid = await call("fill_form", form_id=basic, values={email: "private-invalid"})
             assert "retained; invalid" in invalid and "private-invalid" not in invalid
             valid = await call("fill_form", form_id=basic, values={
@@ -234,13 +234,15 @@ def test_reviewed_form_button(servers, monkeypatch):
             form = handle(opened, r"Basic application \[(f[\w-]+)\]")
             draft = await call("resolve_handles", handle_ids=[form])
             button = handle(draft, r"Next \[(j[\w-]+)\]")
-            assert "Review note" not in draft and "Submit (unavailable)" in draft
+            assert "Review note" not in draft and "Submit [j" in draft
             headers = {"X-Session-Id": handle(opened, r"\[session:([^\]]+)\]")}
             page = handle(opened, r"\[page:(p\d+)\]")
             path = f"/v3/pages/{page}/forms/{form}/buttons/{button}"
             async with httpx.AsyncClient(base_url=servers[0], headers=headers) as http:
                 preview = (await http.get(path)).json()
                 assert preview["label"] == "Next" and preview["url"].endswith("/forms.html")
+                submit = handle(draft, r"Submit \[(j[\w-]+)\]")
+                assert (await http.get(f"/v3/pages/{page}/forms/{form}/buttons/{submit}")).status_code == 409
                 body = {"review": preview["review"]}
                 approved = {"X-Petite-Review-Key": operator_key}
                 assert (await http.post(path, json=body)).status_code == 403
@@ -254,9 +256,31 @@ def test_reviewed_form_button(servers, monkeypatch):
                 assert f"[page:{new_page}]" in await call("get_page", page_id=new_page)
                 assert "Review note" in await call("resolve_handles", handle_ids=[form])
                 resolved = await http.post(f"/v3/pages/{new_page}/resolve", json={"ids": [form]})
-                assert "Review note" in resolved.text and "Submit (unavailable)" in resolved.text
+                assert "Review note" in resolved.text and "Submit [j" in resolved.text
                 source = await http.get(f"/v3/pages/{new_page}/source", params={"format": "html"})
                 assert "<title>Application drafts</title>" in source.text
+
+    asyncio.run(run())
+
+
+def test_agent_owned_lookup_and_price_comparison(servers):
+    async def run():
+        async with journey(servers, "/tyre-lookup.html") as (opened, call):
+            form = handle(opened, r"Vehicle lookup \[(f[\w-]+)\]")
+            draft = await call("resolve_handles", handle_ids=[form])
+            reg = handle(draft, r"Registration \[(e[\w-]+)\]")
+            postcode = handle(draft, r"Postcode \[(e[\w-]+)\]")
+            button = handle(draft, r"Search \[(j[\w-]+)\]")
+            filled = await call("fill_form", form_id=form, values={reg:"TEST123", postcode:"TE1 2ST"})
+            assert filled.count("edited; retained") == 2, filled
+            clicked = await call("browser_action", action=button)
+            assert "Tyre Size Options" in clicked
+            dialog = await call("overlay")
+            option = handle(dialog, r"165/60 R14 75H[^\n]+\[click:(o[\w-]+)\]")
+            prices = await call("browser_action", action=option)
+            found = re.findall(r"([\w ]+) — £(\d+\.\d{2})", prices)
+            cheapest = sorted((float(price), name.strip()) for name, price in found)[:3]
+            assert cheapest == [(52.50, "Budget Drive"), (59.99, "Economy Road"), (69.35, "Road Touring")], prices
 
     asyncio.run(run())
 

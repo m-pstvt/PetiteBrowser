@@ -132,12 +132,18 @@ Sites can react to those edits, including autosaving. Use trusted pages and
 synthetic data for testing; tool arguments can still be visible to the MCP
 client or model provider.
 
+In the agent-owned browser, use `browser_action` with a button handle from
+the resolved form or from `overlay`. This includes Search and other native
+buttons. Clicks may submit data or make changes on the site; the agent host
+is responsible for limiting actions to the user's task. No review key is
+needed for MCP button actions.
+
 For controlled multi-step testing, set `PETITE_DRAFT_REVIEW_KEY` (at least
 32 bytes) on the API and select V3 in the browser debugger. Resolve a draft
 form, then use `review FORM BUTTON` with a listed button handle. The debugger
 shows the exact label and page before asking you to approve. The approval is
 short-lived and bound to that session, page, and button. Native submit
-buttons are unavailable, and MCP has no generic click tool. Use this only
+buttons are unavailable in this debugger review path. Use this only
 with a trusted deployment and a protected connection: even a non-submit
 button can run a site's JavaScript or send data. Do not give the review key
 to the model.
@@ -286,9 +292,9 @@ data you process.
 ## Project status
 
 Petite Browser is experimental and reading-first. The local MCP server
-supports navigation and selected page controls over stdio, including filters
-and sorting, dismissing supported dialogs, and reloading on demand. Form
-submission and other consequential actions remain deliberately restricted.
+supports navigation and page controls over stdio, including filters, sorting,
+form fields and buttons, dismissing supported dialogs, and reloading on demand.
+Hosts should restrict those tools to actions appropriate for the user's task.
 
 ## License
 

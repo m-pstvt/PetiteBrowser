@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Tyre lookup fixture</title>
+<main>
+  <h1>Find tyres</h1>
+  <p>Find and compare fitted prices using a vehicle registration and a postcode.</p>
+  <form aria-label="Vehicle lookup" onsubmit="event.preventDefault(); lookup()">
+    <label>Registration <input id="registration" required></label>
+    <label>Postcode <input id="postcode" required></label>
+    <button>Search</button>
+  </form>
+  <dialog id="fitment">
+    <h2>Tyre Size Options</h2>
+    <button type="button" onclick="showPrices()">165/60 R14 75H · Front and rear</button>
+    <button type="button" onclick="fitment.close()">Close</button>
+  </dialog>
+  <section id="results" hidden>
+    <h2>Fully fitted prices</h2>
+    <ul>
+      <li>Premium Grip — £84.99</li>
+      <li>Budget Drive — £52.50</li>
+      <li>Road Touring — £69.35</li>
+      <li>Economy Road — £59.99</li>
+    </ul>
+  </section>
+</main>
+<script>
+  function lookup() {
+    if (registration.value === 'TEST123' && postcode.value === 'TE1 2ST') fitment.showModal();
+  }
+  function showPrices() {
+    fitment.close();
+    results.hidden = false;
+  }
+</script>

@@ -6,7 +6,7 @@ import re
 FORM_ID = re.compile(r"f[0-9a-f]{12}-\d+")
 BUTTON_ID = re.compile(r"j[0-9a-f]{12}-\d+")
 
-FORMS = r"""({formId, values, verify, buttonId, approval} = {}) => {
+FORMS = r"""({formId, values, verify, buttonId, approval, actionId} = {}) => {
     const key = Symbol.for('petite.draft-forms');
     const state = globalThis[key] ??= {
         ids: new WeakMap(), serial: 0,
@@ -29,6 +29,24 @@ FORMS = r"""({formId, values, verify, buttonId, approval} = {}) => {
         !/^(?:.*\s)?(?:current-password|new-password|one-time-code|cc-\S+|webauthn)(?:\s|$)/i.test(el.autocomplete || ''));
     const forms = Array.from(document.forms).filter(form => !form.closest('[role=search]') &&
         !form.querySelector('input[type=search],input[type=password]') && fields(form).length);
+    const buttonSelector = 'button,input[type=button],input[type=submit],input[type=reset],input[type=image]';
+    const usable = el => visible(el) && !el.matches(':disabled,[aria-disabled=true]');
+    const uncovered = el => {
+        const r = el.getBoundingClientRect();
+        if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return false;
+        return el.contains(document.elementFromPoint(
+            (Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+            (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2));
+    };
+    if (actionId) {
+        for (const form of forms) for (const el of Array.from(form.elements)) {
+            if (!el.matches(buttonSelector) || !usable(el) || !uncovered(el) ||
+                !state.ids.has(el) || id(el, 'j') !== actionId) continue;
+            state.ids.delete(el);
+            return el;
+        }
+        return null;
+    }
     const formLabel = form => labelled(form) || clean(form.getAttribute('aria-label') ||
         form.querySelector('legend,h1,h2,h3')?.innerText) || 'Form';
     const fieldLabel = el => labelled(el) || clean(el.getAttribute('aria-label') ||
@@ -44,12 +62,12 @@ FORMS = r"""({formId, values, verify, buttonId, approval} = {}) => {
         const modals = [...document.querySelectorAll(':modal')];
         return !modals.length || modals.at(-1).contains(el);
     };
-    const buttons = Array.from(form.elements).filter(el => el.matches('button,input[type=button],input[type=submit],input[type=reset],input[type=image]') &&
+    const buttons = Array.from(form.elements).filter(el => el.matches(buttonSelector) &&
         visible(el)).slice(0, 30).map(el => {
         const label = labelled(el) || clean(el.getAttribute('aria-label') || el.innerText || el.value) || 'Unlabelled button';
         const allowed = el.type === 'button' && !el.matches(':disabled,[aria-disabled=true],[formaction],[formmethod]') &&
             !/\b(?:submit|send|pay|purchase|order|delete|confirm|finish|publish|save|reset)\b/i.test(label);
-        return {el, label, allowed, id:id(el, 'j')};
+        return {el, label, allowed, reachable:usable(el) && uncovered(el), id:id(el, 'j')};
     });
     if (buttonId) {
         const target = buttons.find(button => button.id === buttonId);
@@ -65,7 +83,7 @@ FORMS = r"""({formId, values, verify, buttonId, approval} = {}) => {
         return detail;
     }
     const listed = fields(form).slice(0, 80);
-    if (!values) return {label:formLabel(form), buttons:buttons.map(({id,label,allowed}) => ({id,label,allowed})), fields:listed.map(el => ({
+    if (!values) return {label:formLabel(form), buttons:buttons.map(({id,label,reachable}) => ({id,label,reachable})), fields:listed.map(el => ({
         id:id(el, 'e'), type:type(el), required:el.required,
         label:fieldLabel(el),
         options:type(el) === 'select-one' ? Array.from(el.options).filter(option => !option.matches(':disabled'))
@@ -134,8 +152,8 @@ def describe(form_id, form):
         if field["options"]:
             lines.append("  " + " · ".join(f"{label(o['label'])} [{o['id']}]" for o in field["options"]))
     if form["buttons"]:
-        lines.append("Buttons (debugger review only):")
+        lines.append("Buttons (browser_action; may send data):")
         for button in form["buttons"]:
-            suffix = f" [{button['id']}]" if button["allowed"] else " (unavailable)"
+            suffix = f" [{button['id']}]" if button["reachable"] else " (unavailable or offscreen)"
             lines.append(f"- {label(button['label'])}{suffix}")
     return "\n".join(lines) + "\n"

@@ -20,7 +20,7 @@ from .action_observer import LOAD_EVIDENCE, incomplete_reason, observe_action
 from .control_groups import ACTION_PATTERN, FILTERS, REGIONS, filter_controls, filter_summary
 from .cookie_consent import REJECT_COOKIE_CONTROL
 from .draft_forms import BUTTON_ID, FORM_ID, FORMS, describe as describe_draft, label as draft_label
-from .overlays import REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
+from .overlays import OVERLAY_ACTION_PATTERN, REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
 from .v2_service import (
     V2ConfirmationRequiredError,
     V2SearchUnavailableError,
@@ -908,6 +908,24 @@ def create_app() -> FastAPI:
             page = session.browser.page
             before_load = None
             observer = await stack.enter_async_context(observe_action(page))
+            if BUTTON_ID.fullmatch(action) or re.fullmatch(OVERLAY_ACTION_PATTERN, action):
+                is_form = bool(BUTTON_ID.fullmatch(action))
+                target = await page.evaluate_handle(
+                    FORMS if is_form else OVERLAY_SCAN, {"actionId" if is_form else "click": action}
+                )
+                try:
+                    element = target.as_element()
+                    if element is None:
+                        raise HTTPException(409, "[error:CONTROL_UNAVAILABLE]")
+                    session.watch_activity = "Clicking page control"
+                    await element.click(timeout=2500)
+                finally:
+                    await target.dispose()
+                changed, _, _ = await observer.wait(timeout=6.0)
+                markdown = await service.refresh_after_action(session)
+                message = "Clicked.\n\n" if changed else "Clicked; no visible change detected.\n\n"
+                return PlainTextResponse(message + await overlay_page_markdown(session, markdown),
+                                         media_type="text/markdown", headers=v2_headers(session))
             if action == "back":
                 session.watch_activity = "Going back"
                 url = page.url

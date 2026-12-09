@@ -97,6 +97,8 @@ PANEL_CANDIDATES = r"""
 """
 
 
+OVERLAY_ACTION_PATTERN = r"o\d+-[a-f0-9]+-\d+"
+
 SCAN = r"""(request) => {
     const state = globalThis[Symbol.for('petite.overlays')] ??=
         { ids: new WeakMap(), serial: 0,
@@ -128,9 +130,16 @@ SCAN = r"""(request) => {
             const close = el.matches('button:not([type=submit]),[role=button]:not(a)') &&
                 !el.form && /^(close( (dialog|popup|modal))?|dismiss|[×✕])$/i.test(name);
             const actionable = clear && close && !el.matches(':disabled,[aria-disabled=true]');
+            const clickable = clear && !el.matches(':disabled,[aria-disabled=true],[inert]') &&
+                !el.closest('[inert],[aria-hidden=true]');
+            const wasListed = state.ids.has(el);
             const handle = 'o' + id(panel) + '-' + state.epoch + '-' + id(el);
             if (request === handle && actionable) return el;
-            controls.push({label:name, handle, clear, actionable});
+            if (request?.click === handle && wasListed && clickable) {
+                state.ids.delete(el);
+                return el;
+            }
+            controls.push({label:name, handle, clear, actionable, clickable});
         }
         rows.push({id:'o'+id(panel), title, controls, cookie:cookiePanel(panel)});
     }
@@ -149,6 +158,7 @@ def summary(rows, *, detail=False):
             for control in row["controls"][:20]:
                 name = re.sub(r"[\[\]`]", "", control["label"])
                 status = (f"close:{control['handle']}" if control["actionable"]
-                          else "visible" if control["clear"] else "covered")
+                          else (f"click:{control['handle']}" if control.get("clickable") else
+                                "visible" if control["clear"] else "covered"))
                 lines.append(f"  - {name} [{status}]")
     return "\n".join(lines) or "No visible overlays."
