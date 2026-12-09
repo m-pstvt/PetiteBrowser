@@ -1851,10 +1851,12 @@ class BrowserSession:
         await self.page.evaluate("window.scrollTo(0, 0)")
         await self.page.wait_for_timeout(50)
 
-    async def screenshot(self) -> bytes:
+    async def screenshot(self, *, timeout: float | None = None) -> bytes:
         """Capture the current viewport, suitable for OCR processing."""
         if self.page is None:
             raise RuntimeError("browser session is not open")
+        if timeout is not None:
+            return await self.page.screenshot(type="png", timeout=timeout)
         return await self.page.screenshot(type="png")
 
     async def sampled_viewport_screenshots(self) -> tuple[bytes, bytes]:

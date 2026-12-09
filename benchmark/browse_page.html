@@ -30,13 +30,19 @@ button:disabled { opacity:.6; cursor:wait; }
 .commands { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; } .commands button { padding:5px 9px; font-size:.82rem; background:transparent; color:var(--accent); border-color:#9db0dc; }
 .meta { display:flex; flex-wrap:wrap; gap:7px 14px; font-size:.82rem; color:var(--muted); }
 .meta span { white-space:nowrap; } details summary { cursor:pointer; font-weight:700; }
+#watch-frame { display:block; max-width:100%; max-height:72vh; object-fit:contain; margin:auto; }
+#watch-frame[hidden] { display:none; }
+#watch-list { display:flex; gap:8px; flex-wrap:wrap; padding:0; list-style:none; }
+#watch-list button[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:2px; }
+.watch-only #open-form .row > :first-child, .watch-only #open, .watch-only #api-version,
+.watch-only label[for="api-version"], .watch-only #watch-current, .watch-only #console-card { display:none; }
 a { color:var(--accent); }
 @media (max-width:720px) { .row { flex-wrap:wrap; } .row > button { flex:1; } header { display:block; } }
 </style>
 </head>
 <body>
 <header>
-  <div><p class="eyebrow">V2 diagnostic console</p><h1>Petite Browser debugger</h1><p class="muted">Open a page, inspect the compact Markdown, and use the same handles as the agent tool.</p></div>
+  <div><p class="eyebrow">Diagnostic console</p><h1>Petite Browser debugger</h1><p class="muted">Open a page, inspect the compact Markdown, and use the same handles as the agent tool.</p></div>
   <a href="/" class="muted">Comparison dashboard →</a>
 </header>
 
@@ -44,7 +50,26 @@ a { color:var(--accent); }
   <form id="open-form">
     <div class="row"><div><label for="url">URL</label><input id="url" type="url" value="https://example.com" required></div><div><label for="server">Petite API server</label><div class="server-input"><input id="server" value="http://127.0.0.1:8000" required><span id="server-indicator" class="server-indicator" data-state="error" title="API connection status"><span class="dot">●</span> <span id="server-indicator-text">Checking</span></span></div></div><button id="open" type="submit">Open page</button></div>
   </form>
+  <label for="api-version">API version</label>
+  <select id="api-version"><option value="v2">V2</option><option value="v3">V3 (draft forms)</option></select>
   <div class="meta" id="meta"></div>
+</section>
+
+<section class="card" id="watch">
+  <h2>Watch session</h2>
+  <p class="muted">Read-only viewport of a running session. Screenshots may show private form values.</p>
+  <div class="row">
+    <div><label for="watch-key">Watch key</label><input id="watch-key" type="password" autocomplete="off"></div>
+    <button id="watch-start" type="button">Connect</button>
+    <button id="watch-disconnect" type="button" class="secondary" disabled>Disconnect</button>
+    <button id="watch-current" type="button" class="secondary" disabled>Watch this session</button>
+    <button id="watch-stop" type="button" class="secondary" disabled>Stop watching</button>
+  </div>
+  <label><input id="watch-follow" type="checkbox" checked style="width:auto"> Follow newest session automatically</label>
+  <p id="watch-list-status" class="muted" role="status">Connect before launching an agent task.</p>
+  <ul id="watch-list" aria-label="Active sessions"></ul>
+  <p id="watch-status" class="muted" role="status">Uses the API address above.</p>
+  <img id="watch-frame" alt="Latest screenshot of the watched browser session" hidden>
 </section>
 
 <section class="card" id="console-card" hidden>
@@ -56,12 +81,189 @@ a { color:var(--accent); }
   <div class="commands" aria-label="Command shortcuts">
     <button type="button" data-command="page">Page</button><button type="button" data-command="scroll">Scroll</button><button type="button" data-command="s ">Search</button><button type="button" data-command="fm">Full MD</button><button type="button" data-command="fh">Full HTML</button><button type="button" data-command="r ">Resolve</button>
   </div>
+  <details id="draft-help" hidden>
+    <summary>V3 draft commands</summary>
+    <p>Use <code>r FORM</code>, <code>fill FORM {"FIELD":"value"}</code>, or <code>review FORM BUTTON</code>.</p>
+    <label for="review-key">Operator review key (enter only on a trusted deployment)</label>
+    <input id="review-key" type="password" autocomplete="off">
+  </details>
 </section>
 
 <script>
 const $ = id => document.getElementById(id);
+if (location.pathname === '/watch') {
+  document.body.classList.add('watch-only');
+  document.title = 'Watch Petite Browser sessions';
+  document.querySelector('h1').textContent = 'Live browser sessions';
+}
 let sessionId = ''; let pageId = ''; let server = ''; let contextTurns = []; let serverCheckTimer = null;
 let currentOutput = ''; let currentOutputLabel = '';
+let version = 'v2';
+let watch = null;
+let frameUrl = null;
+let discovery = null;
+function clearFrame() {
+  $('watch-frame').hidden = true;
+  $('watch-frame').removeAttribute('src');
+  if (frameUrl) URL.revokeObjectURL(frameUrl);
+  frameUrl = null;
+}
+function stopWatch(message = 'Not watching.') {
+  const active = watch;
+  watch = null;
+  if (active) {
+    clearTimeout(active.timer);
+    active.controller?.abort();
+  }
+  clearFrame();
+  $('watch-stop').disabled = true;
+  $('watch-status').textContent = message;
+}
+async function captureFrame(active) {
+  if (watch !== active || document.hidden || active.controller) return;
+  const controller = new AbortController();
+  active.controller = controller;
+  try {
+    const path = active.key ? '/watch/sessions/' + active.id + '/frame' : '/' + active.version + '/watch/frame';
+    const response = await fetch(active.server + path, {
+      headers: active.key ? {'X-Petite-Watch-Key':active.key} : {'X-Session-Id':active.id},
+      signal: controller.signal, cache: 'no-store', credentials: 'omit',
+    });
+    if (watch !== active || controller.signal.aborted) return;
+    if ([401,403,404,410].includes(response.status)) {
+      stopWatch(response.status === 410 ? 'Session ended or expired.' : 'This session cannot be watched.');
+      return;
+    }
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/png'))
+      throw new Error('Frame unavailable.');
+    const frame = await response.blob();
+    if (watch !== active || controller.signal.aborted) return;
+    const previous = frameUrl;
+    frameUrl = URL.createObjectURL(frame);
+    $('watch-frame').src = frameUrl;
+    $('watch-frame').hidden = false;
+    if (previous) URL.revokeObjectURL(previous);
+    $('watch-status').textContent = 'Live · ' + new Date().toLocaleTimeString();
+  } catch (error) {
+    if (watch === active && !controller.signal.aborted)
+      $('watch-status').textContent = 'Frame unavailable; retrying…';
+  } finally {
+    active.controller = null;
+    if (watch === active && !document.hidden)
+      active.timer = setTimeout(() => captureFrame(active), 2500);
+  }
+}
+function startWatch(id, apiServer, apiVersion, key = null) {
+  stopWatch();
+  watch = {id, server:apiServer, version:apiVersion, key, timer:null, controller:null};
+  $('watch-stop').disabled = false;
+  $('watch-status').textContent = 'Connecting…';
+  captureFrame(watch);
+}
+function disconnectWatch(message = 'Disconnected.') {
+  if (discovery) {
+    clearTimeout(discovery.timer);
+    discovery.controller?.abort();
+  }
+  discovery = null;
+  if (watch?.key) stopWatch();
+  $('watch-list').replaceChildren();
+  $('watch-list-status').textContent = message;
+  $('watch-disconnect').disabled = true;
+}
+async function discover(active) {
+  if (discovery !== active || document.hidden || active.controller) return;
+  const controller = new AbortController();
+  active.controller = controller;
+  try {
+    const response = await fetch(active.server + '/watch/sessions', {
+      headers: {'X-Petite-Watch-Key':active.key}, credentials:'omit', cache:'no-store', signal:controller.signal,
+    });
+    if (discovery !== active || controller.signal.aborted) return;
+    if (response.status === 403 || response.status === 404) {
+      disconnectWatch(response.status === 403 ? 'Watch key rejected.' : 'Session discovery is not enabled on this API.');
+      return;
+    }
+    if (!response.ok) throw new Error('Session list unavailable.');
+    const sessions = await response.json();
+    if (discovery !== active || controller.signal.aborted) return;
+    if ($('watch-follow').checked && sessions.length && watch?.id !== sessions[0].id)
+      startWatch(sessions[0].id, active.server, null, active.key);
+    if (watch?.key && !sessions.some(session => session.id === watch.id))
+      stopWatch('Session ended or expired.');
+    const list = $('watch-list');
+    for (const item of [...list.children]) {
+      if (!sessions.some(session => session.id === item.dataset.id)) item.remove();
+    }
+    sessions.forEach((session, index) => {
+      let item = [...list.children].find(child => child.dataset.id === session.id);
+      if (!item) {
+        item = document.createElement('li');
+        item.dataset.id = session.id;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.addEventListener('click', () => {
+          $('watch-follow').checked = false;
+          startWatch(session.id, active.server, null, active.key);
+          for (const entry of list.children)
+            entry.firstChild.setAttribute('aria-pressed', String(entry.dataset.id === session.id));
+        });
+        item.append(button);
+      }
+      if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
+      item.firstChild.textContent = session.title + ' · ' + session.version;
+      item.firstChild.setAttribute('aria-pressed', String(watch?.id === session.id));
+    });
+    $('watch-list-status').textContent = sessions.length
+      ? sessions.length + (sessions.length === 1 ? ' active session' : ' active sessions')
+      : 'Waiting for a browser session…';
+  } catch (error) {
+    if (discovery === active && !controller.signal.aborted)
+      $('watch-list-status').textContent = 'Session list unavailable; retrying…';
+  } finally {
+    active.controller = null;
+    if (discovery === active && !document.hidden)
+      active.timer = setTimeout(() => discover(active), 1000);
+  }
+}
+$('watch-start').addEventListener('click', () => {
+  const key = $('watch-key').value;
+  const apiServer = $('server').value.trim().replace(/\/$/, '');
+  if (!key || !/^https?:\/\//i.test(apiServer)) {
+    $('watch-list-status').textContent = 'Enter the watch key and API address.';
+    return;
+  }
+  disconnectWatch('Connecting…');
+  $('watch-key').value = '';
+  discovery = {key, server:apiServer, timer:null, controller:null};
+  $('watch-disconnect').disabled = false;
+  discover(discovery);
+});
+$('watch-disconnect').addEventListener('click', () => disconnectWatch());
+$('watch-current').addEventListener('click', () => {
+  $('watch-follow').checked = false;
+  startWatch(sessionId, server, version);
+});
+$('watch-stop').addEventListener('click', () => {
+  $('watch-follow').checked = false;
+  stopWatch();
+});
+document.addEventListener('visibilitychange', () => {
+  if (discovery) {
+    clearTimeout(discovery.timer);
+    if (document.hidden) discovery.controller?.abort();
+    else discover(discovery);
+  }
+  if (!watch) return;
+  clearTimeout(watch.timer);
+  if (document.hidden) {
+    watch.controller?.abort();
+    $('watch-status').textContent = 'Paused while this tab is hidden.';
+  } else {
+    captureFrame(watch);
+  }
+});
 function setStatus(text, error=false) { $('status').textContent = text; $('status').className = error ? 'error' : ''; }
 function setServerIndicator(state, text) {
   const indicator = $('server-indicator'); indicator.dataset.state = state;
@@ -87,6 +289,7 @@ function appendContext(label, output) {
 }
 function setMeta(headers) {
   if (headers.get('x-session-id')) sessionId = headers.get('x-session-id');
+  $('watch-current').disabled = !sessionId;
   if (headers.get('x-page-id')) pageId = headers.get('x-page-id');
   const bits = [];
   if (sessionId) bits.push('session: ' + sessionId);
@@ -95,11 +298,12 @@ function setMeta(headers) {
   if (headers.get('x-session-expires-at')) bits.push('expires: ' + headers.get('x-session-expires-at'));
   $('meta').replaceChildren(...bits.map(text => { const span = document.createElement('span'); span.textContent = text; return span; }));
 }
-async function api(path, method='GET', body=null) {
+async function api(path, method='GET', body=null, extraHeaders={}) {
   const options = {method, headers:{Accept:'text/markdown'}};
   if (sessionId) options.headers['X-Session-Id'] = sessionId;
   if (body !== null) { options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
-  const response = await fetch(server + path, options);
+  Object.assign(options.headers, extraHeaders);
+  const response = await fetch(server + path.replace(/^\/v2\//, '/' + version + '/'), options);
   setMeta(response.headers);
   const text = await response.text();
   if (!response.ok) throw new Error('Server returned ' + response.status + ': ' + text);
@@ -117,9 +321,30 @@ function archiveCurrentOutput() {
   currentOutput = ""; currentOutputLabel = "";
 }
 function idPath(id, kind) { return '/v2/pages/' + encodeURIComponent(pageId) + '/' + kind + '/' + encodeURIComponent(id); }
-function handleCommand(raw) {
+async function handleCommand(raw) {
   const value = raw.trim(); const lower = value.toLowerCase();
   if (!value) return Promise.resolve();
+  if (version === 'v3') {
+    const fill = value.match(/^fill\s+(f[\da-f]{12}-\d+)\s+(.+)$/);
+    if (fill) {
+      let values;
+      try { values = JSON.parse(fill[2]); } catch (_) { throw new Error('Invalid draft JSON.'); }
+      if (!values || typeof values !== 'object' || Array.isArray(values))
+        throw new Error('Enter a JSON object of draft field values.');
+      return api(idPath(fill[1], 'forms'), 'PATCH', {values});
+    }
+    const review = value.match(/^review\s+(f[\da-f]{12}-\d+)\s+(j[\da-f]{12}-\d+)$/);
+    if (review) {
+      const path = idPath(review[1], 'forms') + '/buttons/' + review[2];
+      const detail = JSON.parse(await api(path));
+      const key = $('review-key').value;
+      $('review-key').value = '';
+      if (!key) throw new Error('Enter the operator review key first.');
+      if (!window.confirm('Click "' + detail.label + '" on ' + detail.url +
+          '? The site may send data or change state.')) return 'Button click cancelled.';
+      return api(path, 'POST', {review:detail.review}, {'X-Petite-Review-Key':key});
+    }
+  }
   if (lower === 'page') return api('/v2/pages/' + encodeURIComponent(pageId));
   if (lower === 'fm' || lower === 'fh') return api('/v2/pages/' + encodeURIComponent(pageId) + '/source?format=' + (lower === 'fm' ? 'md' : 'html'));
   if (lower === 'scroll') return api('/v2/pages/' + encodeURIComponent(pageId) + '/resolve', 'POST', {ids:['scroll']});
@@ -163,13 +388,22 @@ async function runCommand() {
     // Archive it only once a replacement response is ready, immediately
     // before the black output box is cleared/replaced.
     archiveCurrentOutput();
-    show(response, raw);
+    const isFill = /^fill\s/.test(raw);
+    if (isFill) $('command').value = '';
+    show(response, isFill ? 'Fill draft fields' : raw);
     setStatus('Ready');
-  } catch (error) { setStatus(error.message, true); }
+  } catch (error) {
+    if (/^fill\s/.test(raw)) {
+      $('command').value = '';
+      setStatus('Draft edit failed. Resolve the form and check the field handles and value types.', true);
+    } else setStatus(error.message, true);
+  }
   finally { $('execute').disabled = false; $('command').focus(); }
 }
 $('open-form').addEventListener('submit', async event => {
   event.preventDefault(); if (sessionId) await closeSession();
+  version = $('api-version').value;
+  $('draft-help').hidden = version !== 'v3';
   server = $('server').value.trim().replace(/\/$/, ''); const url = $('url').value.trim();
   $('open').disabled = true; setStatus('Opening page…');
   try { const response = await api('/v2/sessions', 'POST', {url:url}); contextTurns = []; updateContext(); show(response, 'Initial page'); $('console-card').hidden = false; setStatus('Ready — enter a handle or command.'); $('command').focus(); }
@@ -185,11 +419,13 @@ setInterval(checkServer, 5000);
 for (const button of document.querySelectorAll('[data-command]')) button.addEventListener('click', () => { $('command').value = button.dataset.command; $('command').focus(); });
 async function closeSession() {
   if (!sessionId || !server) return;
-  try { await fetch(server + '/v2/sessions/' + encodeURIComponent(sessionId), {method:'DELETE', headers:{'X-Session-Id':sessionId}}); } catch (_) {}
+  if (watch?.id === sessionId && watch.server === server && watch.version === version) stopWatch('Session closed.');
+  try { await fetch(server + '/' + version + '/sessions/' + encodeURIComponent(sessionId), {method:'DELETE', headers:{'X-Session-Id':sessionId}}); } catch (_) {}
+  $('review-key').value = '';
+  $('watch-current').disabled = true;
   sessionId = ""; pageId = ""; contextTurns = []; updateContext(); currentOutput = ""; currentOutputLabel = ""; $("console-card").hidden = true; $("meta").replaceChildren(); show("");
 }
 $('close').addEventListener('click', closeSession);
-window.addEventListener('beforeunload', () => { if (sessionId && server) navigator.sendBeacon(server + '/v2/sessions/' + encodeURIComponent(sessionId)); });
 </script>
 </body>
 </html>

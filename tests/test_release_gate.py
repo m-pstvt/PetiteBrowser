@@ -13,6 +13,7 @@ from threading import Thread
 from time import monotonic, sleep
 
 import pytest
+import httpx
 import uvicorn
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -29,8 +30,15 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def servers():
     root = Path(__file__).parent / "fixtures" / "release"
+
+    class FixtureHandler(SimpleHTTPRequestHandler):
+        def translate_path(self, path):
+            if path in {"/debugger-test", "/watch"}:
+                return str(Path(__file__).resolve().parents[1] / "benchmark" / "browse_page.html")
+            return super().translate_path(path)
+
     fixtures = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=root)
+        ("127.0.0.1", 0), partial(FixtureHandler, directory=root)
     )
     fixtures_thread = Thread(target=fixtures.serve_forever, daemon=True)
     api = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
@@ -155,5 +163,212 @@ def test_reload_recovery(servers):
             assert "White Reading Lamp — £18" in recovered
             assert recovered.index("White Reading Lamp") < recovered.index("Desk Lamp 3")
             assert handle(controls, r"\[page:(p\d+)\]") != handle(recovered, r"\[page:(p\d+)\]")
+
+    asyncio.run(run())
+
+
+def test_draft_forms(servers):
+    async def run():
+        async with journey(servers, "/forms.html") as (opened, call):
+            basic = handle(opened, r"Basic application \[(f[\w-]+)\]")
+            conditional = handle(opened, r"Conditional application \[(f[\w-]+)\]")
+            draft = await call("resolve_handles", handle_ids=[basic])
+            name = handle(draft, r"Name \[(e[\w-]+)\]")
+            email = handle(draft, r"Email \[(e[\w-]+)\]")
+            date = handle(draft, r"Start date \[(e[\w-]+)\]")
+            assert "leave this alone" not in draft and "Submit (unavailable)" in draft
+            invalid = await call("fill_form", form_id=basic, values={email: "private-invalid"})
+            assert "retained; invalid" in invalid and "private-invalid" not in invalid
+            valid = await call("fill_form", form_id=basic, values={
+                name: "Synthetic applicant", email: "fake@example.test", date: "2026-12-10",
+            })
+            assert valid.count("edited; retained") == 3, valid
+            assert not any(value in valid for value in ("Synthetic applicant", "fake@example.test", "2026-12-10"))
+
+            draft = await call("resolve_handles", handle_ids=[conditional])
+            assert "Timezone" not in draft
+            extra = handle(draft, r"Add details \[(e[\w-]+)\]")
+            rejected = await call("fill_form", form_id=basic, values={name: "Wrong", extra: True})
+            assert "batch rejected" in rejected, rejected
+            assert "edited; retained" in await call("fill_form", form_id=conditional, values={extra: True})
+            draft = await call("resolve_handles", handle_ids=[conditional])
+            timezone = handle(draft, r"Timezone \[(e[\w-]+)\]")
+            utc = handle(draft, r"UTC \[(o[\w-]+)\]")
+            weekend = handle(draft, r"Weekend \[(e[\w-]+)\]")
+            filled = await call("fill_form", form_id=conditional, values={timezone: utc, weekend: True})
+            assert filled.count("edited; retained") == 2, filled
+            # Diagnostic-only assertion on the live DOM, not the cached page view.
+            checked = await call("diagnostic_source", format="html")
+            assert "Fixture verified the draft and unchanged note" in checked, checked
+            assert '<p id="status">Fixture verified the draft and unchanged note.</p>' in checked
+            assert "<title>Application drafts</title>" in checked
+
+    asyncio.run(run())
+
+
+def test_reviewed_form_button(servers, monkeypatch):
+    operator_key = "fixture-only-operator-key-123456789"
+    monkeypatch.setenv("PETITE_DRAFT_REVIEW_KEY", operator_key)
+
+    async def run():
+        async with journey(servers, "/forms.html") as (opened, call):
+            form = handle(opened, r"Basic application \[(f[\w-]+)\]")
+            draft = await call("resolve_handles", handle_ids=[form])
+            button = handle(draft, r"Next \[(j[\w-]+)\]")
+            assert "Review note" not in draft and "Submit (unavailable)" in draft
+            headers = {"X-Session-Id": handle(opened, r"\[session:([^\]]+)\]")}
+            page = handle(opened, r"\[page:(p\d+)\]")
+            path = f"/v3/pages/{page}/forms/{form}/buttons/{button}"
+            async with httpx.AsyncClient(base_url=servers[0], headers=headers) as http:
+                preview = (await http.get(path)).json()
+                assert preview["label"] == "Next" and preview["url"].endswith("/forms.html")
+                body = {"review": preview["review"]}
+                approved = {"X-Petite-Review-Key": operator_key}
+                assert (await http.post(path, json=body)).status_code == 403
+                assert (await http.post(path, headers=approved, json={"review": "0.invalid"})).status_code == 409
+                assert "Review note" not in await call("resolve_handles", handle_ids=[form])
+                moved = await http.post(path, headers=approved, json=body)
+                assert moved.status_code == 200, moved.text
+                assert moved.headers["X-Page-Id"] != page
+                assert (await http.post(path, headers=approved, json=body)).status_code == 409
+                new_page = moved.headers["X-Page-Id"]
+                assert f"[page:{new_page}]" in await call("get_page", page_id=new_page)
+                assert "Review note" in await call("resolve_handles", handle_ids=[form])
+                resolved = await http.post(f"/v3/pages/{new_page}/resolve", json={"ids": [form]})
+                assert "Review note" in resolved.text and "Submit (unavailable)" in resolved.text
+                source = await http.get(f"/v3/pages/{new_page}/source", params={"format": "html"})
+                assert "<title>Application drafts</title>" in source.text
+
+    asyncio.run(run())
+
+
+def test_debugger_button_confirmation(servers, monkeypatch):
+    from playwright.async_api import async_playwright
+
+    operator_key = "fixture-only-operator-key-123456789"
+    monkeypatch.setenv("PETITE_DRAFT_REVIEW_KEY", operator_key)
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            try:
+                page = await browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                await page.goto(servers[1] + "/debugger-test")
+                await page.locator("#server").fill(servers[0])
+                await page.locator("#url").fill(servers[1] + "/forms.html")
+                await page.locator("#api-version").select_option("v3")
+                await page.locator("#open").click()
+                try:
+                    await page.wait_for_function("document.querySelector('#output').textContent.includes('Basic application')", timeout=6000)
+                except Exception as error:
+                    raise AssertionError((errors, await page.locator("#status").text_content())) from error
+                output = page.locator("#output")
+                form = handle(await output.inner_text(), r"Basic application \[(f[\w-]+)\]")
+
+                async def command(value):
+                    await page.locator("#command").fill(value)
+                    await page.locator("#execute").click()
+                    await page.wait_for_function("document.querySelector('#status').textContent === 'Ready'")
+                    return await output.inner_text()
+
+                draft = await command(f"r {form}")
+                button = handle(draft, r"Next \[(j[\w-]+)\]")
+                await page.locator("#draft-help summary").click()
+                await page.locator("#review-key").fill(operator_key)
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                assert "cancelled" in await command(f"review {form} {button}")
+                assert "Review note" not in await command(f"r {form}")
+                await page.locator("#review-key").fill(operator_key)
+
+                async def accept(dialog):
+                    assert 'Click "Next"' in dialog.message and "/forms.html" in dialog.message
+                    await dialog.accept()
+
+                page.once("dialog", accept)
+                assert "Button clicked" in await command(f"review {form} {button}")
+                assert "Review note" in await command(f"r {form}")
+                assert operator_key not in await page.locator("#context").input_value()
+                await page.locator("#close").click()
+                await page.locator("#console-card").wait_for(state="hidden")
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+def test_watch_follows_agent_session(servers, monkeypatch):
+    from playwright.async_api import async_playwright
+    watch_key = "fixture-only-watch-key-123456789abc"
+    monkeypatch.setenv("PETITE_WATCH_KEY", watch_key)
+
+    async def run():
+        api, fixtures = servers
+        async with httpx.AsyncClient(base_url=api) as http, async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            page = await browser.new_page()
+            await page.goto(fixtures + "/watch")
+            await page.locator("#server").fill(api)
+            await page.locator("#watch-key").fill(watch_key)
+            await page.locator("#watch-start").click()
+            await page.wait_for_function("document.querySelector('#watch-list-status').textContent.includes('Waiting')")
+            opened = await http.post("/v3/sessions", json={"url": fixtures + "/"})
+            opened.raise_for_status()
+            sid = opened.headers["X-Session-Id"]
+            headers = {"X-Session-Id": sid}
+            other = None
+
+            async def frame(path, headers):
+                for _ in range(10):
+                    result = await http.get(path, headers=headers)
+                    if result.status_code != 429:
+                        return result
+                    await asyncio.sleep(0.15)
+                return result
+
+            first = await frame("/v3/watch/frame", headers)
+            assert first.status_code == 200 and first.content.startswith(b"\x89PNG")
+            assert first.headers["Cache-Control"] == "no-store"
+            assert (await http.get("/v3/watch/frame")).status_code == 422
+            assert (await http.get("/v2/watch/frame", headers=headers)).status_code == 410
+            try:
+                assert (await http.get("/watch/sessions")).status_code == 403
+                authorized = {"X-Petite-Watch-Key": watch_key}
+                listed = await http.get("/watch/sessions", headers=authorized)
+                assert sid not in listed.text and listed.headers["Cache-Control"] == "no-store"
+                viewer_path = f"/watch/sessions/{listed.json()[0]['id']}/frame"
+                assert (await http.get(viewer_path)).status_code == 403
+                assert (await frame(viewer_path, authorized)).status_code == 200
+                await page.wait_for_function("document.querySelector('#watch-frame').naturalWidth > 0")
+                second = await http.post("/v2/sessions", json={"url": fixtures + "/overlays.html"})
+                second.raise_for_status()
+                other = second.headers["X-Session-Id"]
+                await page.locator("#watch-list button[aria-pressed=true]").filter(has_text="Product options · V2").wait_for()
+                assert await page.locator("#watch-list button").count() == 2
+                await page.get_by_role("button", name="Local archive · V3").click()
+                await page.wait_for_function("document.querySelector('#watch-frame').naturalWidth > 0")
+                previous = await page.locator("#watch-frame").get_attribute("src")
+                link = handle(opened.text, r"Observatory opening report.*?\[(l\d+)")
+                moved = await http.post(f"/v3/pages/{opened.headers['X-Page-Id']}/links/{link}/follow", headers=headers)
+                moved.raise_for_status()
+                after = await frame("/v3/watch/frame", headers)
+                assert after.status_code == 200 and after.content != first.content
+                await page.wait_for_function(
+                    "previous => document.querySelector('#watch-frame').src !== previous", arg=previous
+                )
+                await page.locator("#watch-stop").click()
+                assert await page.locator("#watch-frame").get_attribute("src") is None
+                assert await page.locator("#watch-status").inner_text() == "Not watching."
+                await page.get_by_role("button", name="Observatory opening report · V3").click()
+                await page.locator("#watch-frame").wait_for(state="visible")
+                await http.delete(f"/v3/sessions/{sid}")
+                await page.wait_for_function("document.querySelector('#watch-status').textContent.includes('expired')")
+                assert await page.locator("#watch-frame").is_hidden()
+            finally:
+                await browser.close()
+                await http.delete(f"/v3/sessions/{sid}")
+                if other:
+                    await http.delete(f"/v2/sessions/{other}")
 
     asyncio.run(run())

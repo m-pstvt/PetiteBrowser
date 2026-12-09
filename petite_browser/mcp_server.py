@@ -145,9 +145,10 @@ def _server(api: PetiteAPI) -> FastMCP:
         page_id: str,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        refresh_page: bool = False,
     ) -> str:
         requested_page = page_id.strip()
-        active = page_state.current(session_id, requested_page)
+        active = requested_page if refresh_page and requested_page else page_state.current(session_id, requested_page)
         if not active:
             return "[error:PAGE_ID_REQUIRED] Open a page first."
         result = await api.request(
@@ -177,10 +178,21 @@ def _server(api: PetiteAPI) -> FastMCP:
 
     @server.tool()
     async def get_page(session_id: str, page_id: str = "") -> str:
-        """Return the current compact Markdown view; page_id may be omitted."""
-        return await page_request("GET", "/v2/pages/{page_id}", session_id=session_id, page_id=page_id)
+        """Return the current view. Pass the new page_id after an operator action."""
+        return await page_request("GET", "/v2/pages/{page_id}", session_id=session_id, page_id=page_id,
+                                  refresh_page=api.api_version == "v3")
 
     if api.api_version == "v3":
+        @server.tool()
+        async def fill_form(session_id: str, form_id: str, values: dict[str, str | bool], page_id: str = "") -> str:
+            """Edit draft fields from resolve_handles. Use text, option IDs, or booleans. Never submits."""
+            from .draft_forms import FORM_ID
+
+            if not FORM_ID.fullmatch(form_id):
+                return "[error:INVALID_FORM_HANDLE]"
+            return await page_request("PATCH", f"/v3/pages/{{page_id}}/forms/{form_id}",
+                                      session_id=session_id, page_id=page_id, json={"values": values})
+
         @server.tool()
         async def browser_action(session_id: str, action: str, page_id: str = "") -> str:
             """Go back with back, or use an action handle from c1."""

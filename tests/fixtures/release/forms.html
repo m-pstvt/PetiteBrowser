@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Application drafts</title>
+<main>
+  <h1>Application drafts</h1>
+  <p>Prepare a draft application without sending it anywhere.</p>
+  <form aria-label="Basic application" onsubmit="fail(event)">
+    <label>Name <input id="name" required></label>
+    <label>Email <input id="email" type="email" required></label>
+    <label>Start date <input id="date" type="date"></label>
+    <label>Existing note <input id="note" value="leave this alone"></label>
+    <button id="next" type="button" onclick="nextStep()">Next</button>
+    <div id="review-step" hidden><label>Review note <input id="review-note" name="review"></label></div>
+    <button>Submit</button>
+  </form>
+  <form aria-label="Conditional application" onsubmit="fail(event)">
+    <label><input id="extra" type="checkbox" onchange="details.hidden=!this.checked"> Add details</label>
+    <fieldset id="details" hidden>
+      <legend>Extra details</legend>
+      <label>Timezone <select id="timezone"><option>Unset</option><option value="utc">UTC</option></select></label>
+      <label><input type="radio" name="schedule" checked> Weekdays</label>
+      <label><input id="weekend" type="radio" name="schedule"> Weekend</label>
+    </fieldset>
+    <button>Submit</button>
+  </form>
+  <p id="status">Draft is not complete.</p>
+  <p id="draft-check">Review step not verified.</p>
+</main>
+<script>
+  function fail(event) { event.preventDefault(); document.title = 'Submission attempted'; }
+  function nextStep() {
+    document.querySelector('#review-step').hidden = false;
+    document.querySelector('#next').hidden = true;
+  }
+  addEventListener('change', () => {
+    if (!document.querySelector('#review-step').hidden &&
+        document.querySelector('#name').value === 'Synthetic applicant' &&
+        document.querySelector('#email').value === 'fake@example.test' &&
+        document.querySelector('#date').value === '2026-12-10' &&
+        document.querySelector('#note').value === 'leave this alone' &&
+        document.querySelector('#review-note').value === 'Ready for review')
+      document.querySelector('#draft-check').textContent = 'Two-step draft verified.';
+    if (document.querySelector('#name').value === 'Synthetic applicant' &&
+        document.querySelector('#email').value === 'fake@example.test' &&
+        document.querySelector('#date').value === '2026-12-10' &&
+        document.querySelector('#note').value === 'leave this alone' &&
+        document.querySelector('#timezone').value === 'utc' &&
+        document.querySelector('#weekend').checked)
+      document.querySelector('#status').textContent = 'Fixture verified the draft and unchanged note.';
+  });
+</script>

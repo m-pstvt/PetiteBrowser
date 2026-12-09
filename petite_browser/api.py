@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from contextlib import AsyncExitStack, asynccontextmanager
 import os
+import hmac
 import json
 import re
+from time import time
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +17,7 @@ from pydantic import BaseModel, Field
 from .browser import Viewport
 from .action_observer import LOAD_EVIDENCE, incomplete_reason, observe_action
 from .control_groups import ACTION_PATTERN, FILTERS, REGIONS, filter_controls, filter_summary
+from .draft_forms import BUTTON_ID, FORM_ID, FORMS, describe as describe_draft, label as draft_label
 from .overlays import REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
 from .v2_service import (
     V2ConfirmationRequiredError,
@@ -37,6 +40,10 @@ class CreateSessionInput(BaseModel):
 
 class FormPatchInput(BaseModel):
     values: dict[str, object]
+
+
+class DraftButtonApproval(BaseModel):
+    review: str = Field(max_length=100)
 
 
 class FormSubmitInput(BaseModel):
@@ -398,6 +405,11 @@ def create_app() -> FastAPI:
         if page is None:
             return markdown
         rows = await page.evaluate(OVERLAY_SCAN, None)
+        drafts = await page.evaluate(FORMS, {})
+        if drafts:
+            markdown += "\nDraft forms (resolve_handles): " + " · ".join(
+                f"{draft_label(form['label'])} [{form['id']}]" for form in drafts
+            ) + "\n"
         sizes = await page.evaluate(REACHABLE_SIZES, True)
         if await filter_controls(session):
             markdown = "Filters & sort: resolve_handles [c1]\n\n" + markdown
@@ -526,6 +538,62 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail="[error:INVALID_MAP_FORMAT]") from error
             raise HTTPException(status_code=409, detail="[error:PAGE_NOT_CURRENT]") from error
 
+    async def capture_watch_frame(session):
+        from playwright.async_api import Error as PlaywrightError
+
+        headers = {"Cache-Control": "no-store"}
+        if session.watch_capture_active:
+            raise HTTPException(429, "[error:FRAME_BUSY]", headers=headers)
+        session.watch_capture_active = True
+        try:
+            frame = await session.browser.screenshot(timeout=2500)
+        except (PlaywrightError, RuntimeError) as error:
+            raise HTTPException(503, "[error:FRAME_UNAVAILABLE]", headers=headers) from error
+        finally:
+            session.watch_capture_active = False
+        return Response(frame, media_type="image/png", headers=headers)
+
+    @app.get("/v2/watch/frame")
+    @app.get("/v3/watch/frame")
+    async def watch_frame(request: Request, x_session_id: str = Header(alias="X-Session-Id")):
+        service = (request.app.state.v3_session_service if request.url.path.endswith("/v3/watch/frame")
+                   else request.app.state.v2_session_service)
+        try:
+            session = await service.get(x_session_id, touch=False)
+        except V2SessionExpiredError as error:
+            raise HTTPException(410, "[error:SESSION_EXPIRED]", headers={"Cache-Control": "no-store"}) from error
+        return await capture_watch_frame(session)
+
+    def watch_sessions(request, watch_key):
+        key = os.environ.get("PETITE_WATCH_KEY", "").encode()
+        headers = {"Cache-Control": "no-store"}
+        if len(key) < 32:
+            raise HTTPException(404, "[error:SESSION_DISCOVERY_DISABLED]", headers=headers)
+        if not hmac.compare_digest(key, watch_key.encode()):
+            raise HTTPException(403, "[error:WATCH_KEY_REQUIRED]", headers=headers)
+        for version, service in (("V3", request.app.state.v3_session_service),
+                                 ("V2", request.app.state.v2_session_service)):
+            for session in service.active_sessions():
+                viewer_id = hmac.digest(key, f"watch:{version}:{session.id}".encode(), "sha256").hex()[:32]
+                yield viewer_id, version, session
+
+    @app.get("/watch/sessions")
+    async def list_watch_sessions(request: Request, response: Response,
+                                  watch_key: str = Header(default="", alias="X-Petite-Watch-Key")):
+        response.headers["Cache-Control"] = "no-store"
+        sessions = sorted(watch_sessions(request, watch_key),
+                          key=lambda row: row[2].started_at or row[2].last_activity_at, reverse=True)
+        return [{"id": viewer_id, "version": version, "title": session.page.title[:100] or "Opening page…"}
+                for viewer_id, version, session in sessions]
+
+    @app.get("/watch/sessions/{viewer_id}/frame")
+    async def discovered_watch_frame(viewer_id: str, request: Request,
+                                     watch_key: str = Header(default="", alias="X-Petite-Watch-Key")):
+        for candidate, _, session in watch_sessions(request, watch_key):
+            if hmac.compare_digest(candidate.encode(), viewer_id.encode()):
+                return await capture_watch_frame(session)
+        raise HTTPException(410, "[error:SESSION_EXPIRED]", headers={"Cache-Control": "no-store"})
+
     @app.get("/v3/pages/{page_id}/screenshot")
     async def v3_screenshot(page_id: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
@@ -620,8 +688,14 @@ def create_app() -> FastAPI:
                 note = f"[incomplete] {reason}\n\n" if reason else ""
                 return PlainTextResponse(note + await overlay_page_markdown(session, markdown),
                                          media_type="text/markdown", headers=v2_headers(session))
-            ids = [handle for handle in payload.ids if handle not in {"v1", "c1"}]
+            ids = [handle for handle in payload.ids if handle not in {"v1", "c1"} and not FORM_ID.fullmatch(handle)]
             markdown = ""
+            for handle in payload.ids:
+                if FORM_ID.fullmatch(handle):
+                    draft = await session.browser.page.evaluate(FORMS, {"formId": handle})
+                    if draft is None:
+                        raise KeyError(handle)
+                    markdown += describe_draft(handle, draft) + "\n"
             if "c1" in payload.ids:
                 service = request.app.state.v3_session_service
                 markdown += filter_summary(await filter_controls(session),
@@ -640,6 +714,94 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="[error:INVALID_RESOLVE_REQUEST]") from error
         except PlaywrightError as error:
             raise HTTPException(status_code=503, detail="[error:RELOAD_UNAVAILABLE]") from error
+
+    @app.patch("/v3/pages/{page_id}/forms/{form_id}", response_class=PlainTextResponse)
+    async def v3_fill_form(page_id: str, form_id: str, payload: FormPatchInput, request: Request,
+                           x_session_id: str = Header(alias="X-Session-Id")):
+        from playwright.async_api import Error as PlaywrightError
+
+        values = payload.values
+        if not FORM_ID.fullmatch(form_id) or not 1 <= len(values) <= 20 or any(
+            not re.fullmatch(r"e[0-9a-f]{12}-\d+", field) or
+            not (type(value) is bool or isinstance(value, str) and len(value) <= 4000)
+            for field, value in values.items()
+        ):
+            raise HTTPException(422, "[error:INVALID_DRAFT_FIELDS]")
+        try:
+            session = await request.app.state.v3_session_service.get(x_session_id, page_id)
+            page = session.browser.page
+            args = {"formId": form_id, "values": values}
+            edits = await page.evaluate(FORMS, args)
+            if edits is None:
+                raise HTTPException(404, "[error:UNKNOWN_ELEMENT_ID]")
+            verified = await page.evaluate(FORMS, {**args, "verify": True})
+            checks = {row["handle"]: row["status"] for row in verified or []}
+            lines = ["Draft only. No submit action invoked."]
+            for row in edits:
+                handle, status = row["handle"], row["status"]
+                if status in {"edited", "unchanged"}:
+                    status += "; " + checks.get(handle, "not verified")
+                lines.append(f"- [{handle}] {status}")
+            lines.append(f"Resolve [{form_id}] again if fields changed.")
+            return PlainTextResponse("\n".join(lines) + "\n", media_type="text/markdown",
+                                     headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(410, "[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
+        except PlaywrightError as error:
+            raise HTTPException(409, "[error:DRAFT_STATE_UNVERIFIED]") from error
+
+    @app.get("/v3/pages/{page_id}/forms/{form_id}/buttons/{button_id}")
+    @app.post("/v3/pages/{page_id}/forms/{form_id}/buttons/{button_id}")
+    async def v3_review_button(page_id: str, form_id: str, button_id: str, request: Request,
+                               payload: DraftButtonApproval | None = None,
+                               x_session_id: str = Header(alias="X-Session-Id"),
+                               review_key: str = Header(default="", alias="X-Petite-Review-Key")):
+        from playwright.async_api import Error as PlaywrightError
+
+        key = os.environ.get("PETITE_DRAFT_REVIEW_KEY", "").encode()
+        if len(key) < 32:
+            raise HTTPException(404, "[error:BUTTON_REVIEW_DISABLED]")
+        if request.method == "POST" and not hmac.compare_digest(review_key.encode(), key):
+            raise HTTPException(403, "[error:OPERATOR_APPROVAL_REQUIRED]")
+        if not FORM_ID.fullmatch(form_id) or not BUTTON_ID.fullmatch(button_id):
+            raise HTTPException(404, "[error:UNKNOWN_ELEMENT_ID]")
+        service = request.app.state.v3_session_service
+        try:
+            session = await service.get(x_session_id, page_id)
+            page = session.browser.page
+            args = {"formId": form_id, "buttonId": button_id}
+            detail = await page.evaluate(FORMS, args)
+            if detail is None:
+                raise HTTPException(409, "[error:BUTTON_UNAVAILABLE]")
+
+            def sign(deadline: str) -> str:
+                data = json.dumps([session.id, page_id, session.revision, form_id, button_id, detail, deadline])
+                return hmac.digest(key, data.encode(), "sha256").hex()
+
+            if request.method == "GET":
+                deadline = str(int(time()) + 90)
+                return {**detail, "review": deadline + "." + sign(deadline)}
+            deadline, _, signature = (payload.review if payload else "").partition(".")
+            if not deadline.isascii() or not deadline.isdigit() or int(deadline) < time() or not hmac.compare_digest(
+                signature.encode(), sign(deadline).encode()
+            ):
+                raise HTTPException(409, "[error:BUTTON_REVIEW_STALE]")
+            async with observe_action(page) as observer:
+                if await page.evaluate(FORMS, {**args, "approval": detail}) is None:
+                    raise HTTPException(409, "[error:BUTTON_UNAVAILABLE]")
+                await observer.wait()
+            markdown = await service.refresh_after_action(session)
+            return PlainTextResponse("Button clicked; verify the result.\n\n" +
+                                     await overlay_page_markdown(session, markdown),
+                                     media_type="text/markdown", headers=v2_headers(session))
+        except V2SessionExpiredError as error:
+            raise HTTPException(410, "[error:SESSION_EXPIRED]") from error
+        except ValueError as error:
+            raise HTTPException(409, "[error:PAGE_NOT_CURRENT]") from error
+        except PlaywrightError as error:
+            raise HTTPException(409, "[error:BUTTON_STATE_UNVERIFIED]") from error
 
     @app.post("/v3/pages/{page_id}/search/{search_id}", response_class=PlainTextResponse)
     async def v3_site_search(page_id: str, search_id: str, payload: SiteSearchInput, request: Request, x_session_id: str = Header(alias="X-Session-Id")):

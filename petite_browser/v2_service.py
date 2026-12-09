@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import re
 from copy import deepcopy
@@ -234,6 +235,8 @@ class V2Session:
     phrases: dict[str, str] = field(default_factory=dict)
     reload_suggested: set[str] = field(default_factory=set)
     pending_filter_evidence: tuple[str, dict[str, Any]] | None = None
+    watch_capture_active: bool = False
+    started_at: datetime | None = None
 
 
 class V2SessionService:
@@ -705,8 +708,13 @@ class V2SessionService:
 
     async def create(self, *, url: str, viewport: Viewport | None = None) -> tuple[V2Session, str]:
         browser = self._browser_factory(viewport=viewport) if viewport else self._browser_factory()
+        session = None
         try:
             await browser.open()
+            now = self._now()
+            session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", url, "", ""), 1, now,
+                                started_at=now)
+            self._sessions[session.id] = session
             final_url = await browser.navigate(url)
             if not self._preserve_overlays:
                 await browser.dismiss_transient_overlays()
@@ -716,18 +724,22 @@ class V2SessionService:
             await self._settle_after_hydration(browser, hydration)
             if hasattr(browser, "force_same_tab"):
                 await browser.force_same_tab()
-            now = self._now()
-            session = V2Session(f"s_{secrets.token_urlsafe(9)}", browser, V2Page("", final_url, "", ""), 1, now)
             session.page = await self._render(session, final_url)
             if hasattr(browser, "reset_viewport"):
                 await browser.reset_viewport()
-            self._sessions[session.id] = session
+            session.last_activity_at = self._now()
             return session, self._markdown(session)
-        except Exception:
+        except (Exception, asyncio.CancelledError):
+            if session is not None:
+                self._sessions.pop(session.id, None)
             await browser.close()
             raise
 
-    async def get(self, session_id: str, page_id: str | None = None) -> V2Session:
+    def active_sessions(self) -> list[V2Session]:
+        cutoff = self._now() - V2_SESSION_TTL
+        return [session for session in self._sessions.values() if session.last_activity_at > cutoff]
+
+    async def get(self, session_id: str, page_id: str | None = None, *, touch: bool = True) -> V2Session:
         session = self._sessions.get(session_id)
         if session is None or self._now() - session.last_activity_at >= V2_SESSION_TTL:
             if session is not None:
@@ -735,7 +747,8 @@ class V2SessionService:
             raise V2SessionExpiredError(session_id)
         if page_id is not None and session.page.id != page_id:
             raise ValueError("PAGE_NOT_CURRENT")
-        session.last_activity_at = self._now()
+        if touch:
+            session.last_activity_at = self._now()
         return session
 
     async def refresh_after_action(self, session: V2Session) -> str:

@@ -1,6 +1,8 @@
 services:
   api:
     build: .
+    environment:
+      PETITE_WATCH_KEY: "${PETITE_WATCH_KEY:-}"
     ports:
       - "${PETITE_API_PORT:-8000}:8000"
 

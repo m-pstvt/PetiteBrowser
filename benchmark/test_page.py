@@ -537,6 +537,7 @@ async def index() -> HTMLResponse:
 
 
 @app.get("/browse", response_class=HTMLResponse)
+@app.get("/watch", response_class=HTMLResponse)
 async def browse() -> HTMLResponse:
     return HTMLResponse(BROWSE_PAGE)
 

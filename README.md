@@ -116,6 +116,27 @@ Start the Docker API first. Replace the URL with the backend address reachable
 from the MCP client, or set `PETITE_SERVER` in the client's environment. The
 adapter speaks stdio; the API port is not an MCP endpoint.
 
+V3 MCP can prepare a draft in supported native forms. Resolve a listed form
+handle to see fields and choice handles, then use `fill_form` with text,
+option handles, or booleans. Resolve the form again after revealing conditional
+fields. Fill results report immediate retention and native validation without
+repeating the supplied values. Passwords and file uploads are not supported.
+
+Draft filling does not click Submit, but it dispatches input and change events.
+Sites can react to those edits, including autosaving. Use trusted pages and
+synthetic data for testing; tool arguments can still be visible to the MCP
+client or model provider.
+
+For controlled multi-step testing, set `PETITE_DRAFT_REVIEW_KEY` (at least
+32 bytes) on the API and select V3 in the browser debugger. Resolve a draft
+form, then use `review FORM BUTTON` with a listed button handle. The debugger
+shows the exact label and page before asking you to approve. The approval is
+short-lived and bound to that session, page, and button. Native submit
+buttons are unavailable, and MCP has no generic click tool. Use this only
+with a trusted deployment and a protected connection: even a non-submit
+button can run a site's JavaScript or send data. Do not give the review key
+to the model.
+
 To run the offline MCP release checks, install Playwright Chromium and run:
 
 ```bash
@@ -124,8 +145,8 @@ PETITE_RUN_RELEASE_GATE=1 .venv/bin/python -m pytest -q -s tests/test_release_ga
 ```
 
 The checks start their own loopback servers and use no API key or live sites.
-They verify navigation and search on both API versions, plus stacked dialogs
-and reload recovery on the default version. They print tool calls, response
+They verify navigation and search on both API versions, plus stacked dialogs,
+reload recovery, and draft forms on the default version. They print tool calls, response
 characters, and elapsed time; they do not measure model tokens.
 
 To run the API and comparison dashboard together:
@@ -139,6 +160,20 @@ Open:
 - API: `http://127.0.0.1:8000`
 - comparison dashboard: `http://127.0.0.1:8090`
 - interactive debugger: `http://127.0.0.1:8090/browse`
+
+To follow an agent-owned browser, set `PETITE_WATCH_KEY` (at least 32 bytes)
+on the API container and open **Live sessions** at `/watch` on the dashboard.
+Connect once with the key before starting an agent task. The newest session
+opens automatically by default, or you can select another active session.
+For a session you opened in the debugger, **Watch this session** still works
+without discovery. The view updates roughly every 2.5 seconds and pauses
+when the viewer tab is hidden. Watching does not extend the session
+lifetime, record frames, or send screenshots to the model.
+
+The watch key gives access to **all** active sessions on that API instance.
+Use it only on trusted, access-controlled deployments with a protected
+connection. Screenshots can show personal details. Keep the key out of
+agent prompts and tool arguments.
 
 If those host ports are already in use, override the mappings:
 
