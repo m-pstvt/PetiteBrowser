@@ -147,6 +147,25 @@ def test_stacked_overlays(servers):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("suffix", ["", "?mode=direct", "?mode=accept-only"])
+def test_cookie_consent_without_dialog_markup(servers, suffix):
+    async def run():
+        async with journey(servers, "/consent.html" + suffix) as (_, call):
+            overlays = await call("overlay")
+            if suffix == "?mode=accept-only":
+                assert "cookie consent unresolved" in overlays
+                assert "[close:" not in overlays
+                source = await call("diagnostic_source", format="html")
+                assert '<p id="consent-result">No consent choice made.</p>' in source
+            else:
+                assert "Delivery destination" in overlays and "cookie consent unresolved" not in overlays
+                source = await call("diagnostic_source", format="html")
+                assert '<p id="consent-result">Optional cookies rejected.</p>' in source
+                assert "<title>Consent and shipping fixture</title>" in source
+
+    asyncio.run(run())
+
+
 def test_reload_recovery(servers):
     async def run():
         async with journey(servers, "/recovery.html") as (opened, call):

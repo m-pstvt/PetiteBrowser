@@ -60,6 +60,11 @@ It does not:
 - guarantee that every visual detail or interaction on every website will be
   represented perfectly.
 
+V3 tries to reject optional cookies when a consent banner offers a clear
+rejection or an identifiable set of optional settings. It leaves ambiguous
+consent banners and other dialogs visible for inspection instead of accepting
+optional cookies automatically.
+
 Search engines may restrict automated traffic. Use a search provider or search
 API for discovery, then use Petite Browser to navigate and read the resulting
 pages.

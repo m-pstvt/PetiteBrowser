@@ -7,7 +7,7 @@ import re
 from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlparse
-from .cookie_consent import ACCEPT_COOKIES_SCRIPT
+from .cookie_consent import ACCEPT_COOKIES_SCRIPT, REJECT_COOKIE_CONTROL
 
 
 @dataclass(frozen=True)
@@ -326,6 +326,42 @@ class BrowserSession:
         except Exception:
             return dismissed
         return dismissed
+
+    async def reject_optional_cookies(self) -> bool:
+        """Use explicit consent controls; never accept optional cookies."""
+        if self.page is None:
+            return False
+        from playwright.async_api import Error
+
+        async def click(step: str) -> bool:
+            handle = await self.page.evaluate_handle(REJECT_COOKIE_CONTROL, step)
+            try:
+                target = handle.as_element()
+                if target is None:
+                    return False
+                await target.click(timeout=1000)
+                return True
+            finally:
+                await handle.dispose()
+
+        try:
+            if not await self.page.evaluate(REJECT_COOKIE_CONTROL, "present"):
+                return False
+            if await click("reject"):
+                await self.page.wait_for_timeout(150)
+            else:
+                if await click("manage"):
+                    # Allow the preference panel to expand before reading switches.
+                    await self.page.wait_for_timeout(300)
+                for _ in range(8):
+                    if not await click("toggle"):
+                        break
+                if not await click("save"):
+                    return False
+                await self.page.wait_for_timeout(150)
+            return not await self.page.evaluate(REJECT_COOKIE_CONTROL, "present")
+        except Error:
+            return False
 
     async def hydrate_lazy_content(self, *, max_steps: int = 12, wait_ms: int = 120) -> dict[str, int | bool]:
         """Briefly stabilize dynamic collections and scroll explicit loaders.

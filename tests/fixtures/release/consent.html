@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Consent and shipping fixture</title>
+<style>
+  .scrim { position:fixed; inset:0; background:#0006; z-index:4; }
+  .panel { position:fixed; top:25%; left:25%; width:50%; padding:20px; box-sizing:border-box; background:white; z-index:5; }
+  #shipping { z-index:3; }
+</style>
+<main>
+  <h1>Catalogue</h1>
+  <p>Browse the catalogue and select a destination if you want to check delivery options.</p>
+  <p id="consent-result">No consent choice made.</p>
+</main>
+<div id="shipping" class="panel">
+  <h2>Delivery destination</h2>
+  <button onclick="this.parentElement.hidden=true">Close</button>
+  <button onclick="document.title='Country selected'">UK</button>
+</div>
+<div id="scrim" class="scrim"></div>
+<div id="notice" class="panel">
+  <h2>Welcome</h2>
+  <p>We use cookies. Manage your privacy settings below.</p>
+  <button id="manage" onclick="document.querySelector('#preferences').hidden=false">Manage My Cookie Settings</button>
+  <div id="preferences" hidden>
+    <table>
+      <tr><td>Essential</td><td>Always on</td></tr>
+      <tr><td>Performance</td><td><input type="checkbox" role="switch" id="performance" checked></td></tr>
+      <tr><td>Targeting</td><td><input type="checkbox" role="switch" id="targeting" checked></td></tr>
+    </table>
+    <button onclick="finish(document.querySelector('#performance').checked || document.querySelector('#targeting').checked)">Save Settings and Continue</button>
+  </div>
+  <button id="reject" hidden onclick="finish(false)">Reject all</button>
+  <button onclick="finish(true)">Continue with Recommended Settings</button>
+</div>
+<script>
+  const mode = new URLSearchParams(location.search).get('mode');
+  if (mode === 'direct') document.querySelector('#reject').hidden = false;
+  if (mode === 'accept-only') document.querySelector('#manage').hidden = true;
+  function finish(optional) {
+    document.querySelector('#consent-result').textContent = optional
+      ? 'Optional cookies accepted!' : 'Optional cookies rejected.';
+    document.querySelector('#notice').remove();
+    document.querySelector('#scrim').remove();
+  }
+</script>

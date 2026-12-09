@@ -47,6 +47,56 @@ def size_summary(rows):
                      for status, names in groups.items())
 
 
+PANEL_CANDIDATES = r"""
+    const panelVisible = el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 &&
+            r.left < innerWidth && r.top < innerHeight &&
+            el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+    };
+    const cookiePanel = el => {
+        const text = (el.innerText || '').slice(0,8000);
+        return /\bcookies?\b/i.test(text) &&
+            /privacy|consent|preferences|settings|personalise|personalize|tracking|essential/i.test(text);
+    };
+    const panelCandidates = () => {
+        const result = new Set([...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')]
+            .filter(panelVisible));
+        const hints = new Set(document.querySelectorAll(
+            '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],' +
+            '[class*="modal" i],[class*="overlay" i],[class*="popup" i],[class*="dialog" i]'
+        ));
+        for (const heading of [...document.querySelectorAll('h1,h2,h3,[role=heading]')].slice(0,150)) {
+            for (let el = heading.parentElement, depth = 0; el && depth < 6 && el !== document.body;
+                 el = el.parentElement, depth++) {
+                if (getComputedStyle(el).position === 'fixed') { hints.add(el); break; }
+            }
+        }
+        for (const x of [.15,.5,.85]) for (const y of [.2,.3,.5,.7,.8,.95]) {
+            for (let el = document.elementFromPoint(innerWidth*x,innerHeight*y);
+                 el && el !== document.body; el = el.parentElement) hints.add(el);
+        }
+        const control = 'button,[role=button],input[type=button],input[type=submit]';
+        for (const el of hints) {
+            if (el === document.body || el === document.documentElement || !panelVisible(el) ||
+                el.matches('nav,header,footer') || !el.querySelector(control)) continue;
+            const style = getComputedStyle(el), r = el.getBoundingClientRect();
+            const marker = String(el.className) + ' ' + el.id;
+            const floats = style.position === 'fixed' ||
+                (style.position === 'absolute' && /modal|cookie|consent|popup|overlay|dialog/i.test(marker));
+            if (!floats || r.width < 140 || r.height < 36) continue;
+            const hit = document.elementFromPoint(
+                (Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+                (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2);
+            // Covered, non-semantic banners must still block part of the viewport.
+            if (!el.contains(hit)) continue;
+            if (![...result].some(panel => panel.contains(el) || el.contains(panel))) result.add(el);
+        }
+        return [...result];
+    };
+"""
+
+
 SCAN = r"""(request) => {
     const state = globalThis[Symbol.for('petite.overlays')] ??=
         { ids: new WeakMap(), serial: 0,
@@ -59,23 +109,15 @@ SCAN = r"""(request) => {
     const label = el => clean(el.getAttribute('aria-label') || el.innerText || el.title);
     const visible = el => el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
         el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
-    const panels = new Set(document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]'));
-    for (const title of document.querySelectorAll('h2,h3,[role=heading]')) {
-        if (!/cookie|privacy|where are we shipping/i.test(title.innerText)) continue;
-        for (let el = title.parentElement; el && el !== document.body; el = el.parentElement) {
-            if (getComputedStyle(el).position === 'fixed' && el.querySelector('button')) {
-                if (![...panels].some(panel => el.contains(panel) || panel.contains(el))) panels.add(el);
-                break;
-            }
-        }
-    }
+""" + PANEL_CANDIDATES + r"""
+    const panels = panelCandidates();
     const rows = [];
     for (const panel of panels) {
         if (!visible(panel)) continue;
         const title = clean(panel.getAttribute('aria-label') ||
             (panel.getAttribute('aria-labelledby') || '').split(/\s+/)
                 .map(key => document.getElementById(key)?.innerText || '').join(' ').trim() ||
-            panel.querySelector('h1,h2,h3,[role=heading]')?.innerText) || 'Dialog';
+            panel.querySelector('h1,h2,h3,[role=heading]')?.innerText) || 'Overlay';
         const controls = [];
         for (const el of panel.querySelectorAll('button,[role=button],a[href]')) {
             if (!visible(el)) continue;
@@ -90,7 +132,7 @@ SCAN = r"""(request) => {
             if (request === handle && actionable) return el;
             controls.push({label:name, handle, clear, actionable});
         }
-        rows.push({id:'o'+id(panel), title, controls});
+        rows.push({id:'o'+id(panel), title, controls, cookie:cookiePanel(panel)});
     }
     if (request) return null;
     return rows;
@@ -101,7 +143,8 @@ def summary(rows, *, detail=False):
     lines = []
     for row in rows:
         title = re.sub(r"[\[\]`]", "", row["title"])
-        lines.append(f"- {title} [{row['id']}]")
+        suffix = " · cookie consent unresolved" if row.get("cookie") else ""
+        lines.append(f"- {title} [{row['id']}]{suffix}")
         if detail:
             for control in row["controls"][:20]:
                 name = re.sub(r"[\[\]`]", "", control["label"])

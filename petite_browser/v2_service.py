@@ -719,8 +719,12 @@ class V2SessionService:
             final_url = await browser.navigate(url)
             if not self._preserve_overlays:
                 await browser.dismiss_transient_overlays()
+            elif hasattr(browser, "reject_optional_cookies"):
+                await browser.reject_optional_cookies()
             if hasattr(browser, "wait_for_content_settle"):
                 await browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
+            if self._preserve_overlays and hasattr(browser, "reject_optional_cookies"):
+                await browser.reject_optional_cookies()
             hydration = await browser.hydrate_lazy_content()
             await self._settle_after_hydration(browser, hydration)
             if hasattr(browser, "force_same_tab"):
@@ -756,6 +760,8 @@ class V2SessionService:
     async def refresh_after_action(self, session: V2Session) -> str:
         """Rebuild handles after an interaction changes the browser state."""
         browser = session.browser
+        if self._preserve_overlays and hasattr(browser, "reject_optional_cookies"):
+            await browser.reject_optional_cookies()
         session.revision += 1
         session.page = await self._render(session, browser.page.url)
         return self._markdown(session)
@@ -773,8 +779,12 @@ class V2SessionService:
         final_url = await session.browser.navigate(target)
         if not self._preserve_overlays:
             await session.browser.dismiss_transient_overlays()
+        elif hasattr(session.browser, "reject_optional_cookies"):
+            await session.browser.reject_optional_cookies()
         if hasattr(session.browser, "wait_for_content_settle"):
             await session.browser.wait_for_content_settle(timeout_ms=60_000, poll_ms=250, stable_polls=3)
+        if self._preserve_overlays and hasattr(session.browser, "reject_optional_cookies"):
+            await session.browser.reject_optional_cookies()
         hydration = await session.browser.hydrate_lazy_content()
         await self._settle_after_hydration(session.browser, hydration)
         if hasattr(session.browser, "force_same_tab"):
@@ -803,7 +813,11 @@ class V2SessionService:
         if not result.get("changed"):
             raise V2SearchUnavailableError("SEARCH_NO_RESULT_CHANGE")
         final_url = result.get("url") or session.page.url
-        await session.browser.dismiss_transient_overlays()
+        if self._preserve_overlays:
+            if hasattr(session.browser, "reject_optional_cookies"):
+                await session.browser.reject_optional_cookies()
+        else:
+            await session.browser.dismiss_transient_overlays()
         hydration = await session.browser.hydrate_lazy_content()
         await self._settle_after_hydration(session.browser, hydration)
         if hasattr(session.browser, "force_same_tab"):
@@ -3281,7 +3295,11 @@ class V2SessionService:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
         if control.get("kind") != "disclosure":
             raise ValueError("UNAVAILABLE_ACTION")
-        await session.browser.dismiss_transient_overlays()
+        if self._preserve_overlays:
+            if hasattr(session.browser, "reject_optional_cookies"):
+                await session.browser.reject_optional_cookies()
+        else:
+            await session.browser.dismiss_transient_overlays()
         text = await session.browser.disclosure_text(control["selector"])
         if text:
             return session, f"## {control['label']} [{control_id}]\n\n{text}\n"

@@ -4,6 +4,62 @@ from __future__ import annotations
 
 import re
 
+from .overlays import PANEL_CANDIDATES
+
+
+REJECT_COOKIE_CONTROL = r"""(step) => {
+""" + PANEL_CANDIDATES + r"""
+    const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+    const label = el => clean(el.getAttribute('aria-label') || el.innerText || el.value);
+    const reachable = el => {
+        if (!panelVisible(el) || el.matches(':disabled,[aria-disabled=true]')) return false;
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(
+            (Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+            (Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2));
+    };
+    const panels = panelCandidates().filter(cookiePanel);
+    if (step === 'present') return panels.length > 0;
+    for (const panel of panels) {
+        const controls = [...panel.querySelectorAll('button,[role=button],input[type=button],input[type=submit]')].filter(reachable);
+        const reject = controls.find(el => /^(?:(?:reject|decline|refuse)(?: all| optional| non-essential| additional)?(?: cookies)?|(?:only )?(?:allow |accept |use )?(?:essential|necessary|strictly necessary) cookies only|(?:accept|allow|use) only (?:essential|necessary|strictly necessary)(?: cookies)?|(?:essential|necessary)(?: cookies)? only)$/i.test(label(el)));
+        if (step === 'reject') {
+            if (reject) return reject;
+            continue;
+        }
+        const switches = [...panel.querySelectorAll('input[type=checkbox],[role=switch]')].filter(panelVisible);
+        if (step === 'manage' && !switches.length) {
+            const manage = controls.find(el => /^(?:(?:manage|customise|customize|change|adjust)\b.{0,45}(?:settings|preferences|cookies)|cookie settings|cookie preferences|privacy settings)$/i.test(label(el)));
+            if (manage) return manage;
+        }
+        if (!switches.length) continue;
+        const optional = [], unknownOn = [];
+        for (const el of switches) {
+            const description = clean([
+                label(el), el.name, el.id, ...Array.from(el.labels || [], node => node.innerText),
+                el.closest('tr')?.querySelector('td')?.innerText
+            ].join(' '));
+            const checked = el.getAttribute('aria-checked') === 'true' || el.checked === true;
+            if (/\b(?:strictly necessary|always on|essential|required)\b/i.test(description) &&
+                !/non[- ]essential/i.test(description)) continue;
+            if (/perf(?:ormance)?|analytics|targeting|advertis|marketing|personalisation|personalization|functional|optional|non[- ]essential/i.test(description)) {
+                optional.push({el, checked});
+            } else if (checked) unknownOn.push(el);
+        }
+        if (unknownOn.length) continue;
+        const checked = optional.filter(row => row.checked);
+        if (step === 'toggle') {
+            const target = checked.find(row => reachable(row.el));
+            if (target) return target.el;
+        }
+        if (step === 'save' && optional.length && !checked.length) {
+            const save = controls.find(el => /^(?:save(?: (?:my )?(?:cookie )?(?:settings|preferences|choices))?(?: and continue)?|confirm (?:my )?(?:choices|selection|preferences))$/i.test(label(el)));
+            if (save) return save;
+        }
+    }
+    return null;
+}"""
+
 
 ACCEPT_COOKIES_SCRIPT = r"""
 (() => {

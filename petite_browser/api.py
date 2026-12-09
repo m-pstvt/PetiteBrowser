@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from .browser import Viewport
 from .action_observer import LOAD_EVIDENCE, incomplete_reason, observe_action
 from .control_groups import ACTION_PATTERN, FILTERS, REGIONS, filter_controls, filter_summary
+from .cookie_consent import REJECT_COOKIE_CONTROL
 from .draft_forms import BUTTON_ID, FORM_ID, FORMS, describe as describe_draft, label as draft_label
 from .overlays import REACHABLE_SIZES, SCAN as OVERLAY_SCAN, size_summary, summary as overlay_summary
 from .v2_service import (
@@ -735,6 +736,8 @@ def create_app() -> FastAPI:
         try:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
             page = session.browser.page
+            if await page.evaluate(REJECT_COOKIE_CONTROL, "present"):
+                raise HTTPException(409, "[error:COOKIE_CONSENT_UNRESOLVED]")
             session.watch_activity = "Editing draft fields"
             args = {"formId": form_id, "values": values}
             edits = await page.evaluate(FORMS, args)
