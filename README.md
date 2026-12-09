@@ -166,9 +166,12 @@ on the API container and open **Live sessions** at `/watch` on the dashboard.
 Connect once with the key before starting an agent task. The newest session
 opens automatically by default, or you can select another active session.
 For a session you opened in the debugger, **Watch this session** still works
-without discovery. The view updates roughly every 2.5 seconds and pauses
-when the viewer tab is hidden. Watching does not extend the session
-lifetime, record frames, or send screenshots to the model.
+without discovery. Screenshots fit the panel width; scroll the image to see
+the bottom without moving the agent's browser. The view updates roughly
+every 2.5 seconds and pauses when hidden. A one-line caption shows the most
+recent browser action, including short search terms but not draft field values.
+Watching does not extend the session lifetime, record frames, or send
+screenshots to the model.
 
 The watch key gives access to **all** active sessions on that API instance.
 Use it only on trusted, access-controlled deployments with a protected

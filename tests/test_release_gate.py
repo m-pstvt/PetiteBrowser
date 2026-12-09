@@ -341,6 +341,13 @@ def test_watch_follows_agent_session(servers, monkeypatch):
                 assert (await http.get(viewer_path)).status_code == 403
                 assert (await frame(viewer_path, authorized)).status_code == 200
                 await page.wait_for_function("document.querySelector('#watch-frame').naturalWidth > 0")
+                assert await page.locator("#watch-viewport").evaluate(
+                    "el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === 'auto'"
+                )
+                searched = await http.get(f"/v3/pages/{opened.headers['X-Page-Id']}/search",
+                                          params={"query": "astronomy"}, headers=headers)
+                searched.raise_for_status()
+                await page.wait_for_function("document.querySelector('#watch-activity').textContent.includes('astronomy')")
                 second = await http.post("/v2/sessions", json={"url": fixtures + "/overlays.html"})
                 second.raise_for_status()
                 other = second.headers["X-Session-Id"]
@@ -354,6 +361,8 @@ def test_watch_follows_agent_session(servers, monkeypatch):
                 moved.raise_for_status()
                 after = await frame("/v3/watch/frame", headers)
                 assert after.status_code == 200 and after.content != first.content
+                assert "Following" in after.headers["X-Petite-Activity"]
+                await page.wait_for_function("document.querySelector('#watch-activity').textContent.includes('/article.html')")
                 await page.wait_for_function(
                     "previous => document.querySelector('#watch-frame').src !== previous", arg=previous
                 )

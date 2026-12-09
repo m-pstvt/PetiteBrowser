@@ -237,6 +237,7 @@ class V2Session:
     pending_filter_evidence: tuple[str, dict[str, Any]] | None = None
     watch_capture_active: bool = False
     started_at: datetime | None = None
+    watch_activity: str = "Opening page"
 
 
 class V2SessionService:
@@ -728,6 +729,7 @@ class V2SessionService:
             if hasattr(browser, "reset_viewport"):
                 await browser.reset_viewport()
             session.last_activity_at = self._now()
+            session.watch_activity = "Opened page"
             return session, self._markdown(session)
         except (Exception, asyncio.CancelledError):
             if session is not None:
@@ -764,6 +766,10 @@ class V2SessionService:
             target = session.stable_links.get(link_id) or session.page.links[link_id]
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        parsed = urlparse(target)
+        # Keep query strings, fragments, and URL credentials out of the viewer.
+        destination = f"{parsed.scheme}://{parsed.hostname}{parsed.path}" if parsed.hostname else "link"
+        session.watch_activity = f"Following {destination[:160]}"
         final_url = await session.browser.navigate(target)
         if not self._preserve_overlays:
             await session.browser.dismiss_transient_overlays()
@@ -789,6 +795,7 @@ class V2SessionService:
             control = session.page.searches[search_id]
         except KeyError as error:
             raise KeyError("UNKNOWN_ELEMENT_ID") from error
+        session.watch_activity = f"Searching site for “{query[:100]}”"
         try:
             result = await session.browser.execute_search(control, query)
         except Exception as error:
@@ -995,6 +1002,7 @@ class V2SessionService:
         if "scroll" in handle_ids:
             if handle_ids != ["scroll"]:
                 raise ValueError("scroll must be resolved alone")
+            session.watch_activity = "Scrolling down"
             _, markdown = await self.scroll(session_id, page_id)
             return markdown
         lines = ["## Resolved", ""]

@@ -30,8 +30,9 @@ button:disabled { opacity:.6; cursor:wait; }
 .commands { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; } .commands button { padding:5px 9px; font-size:.82rem; background:transparent; color:var(--accent); border-color:#9db0dc; }
 .meta { display:flex; flex-wrap:wrap; gap:7px 14px; font-size:.82rem; color:var(--muted); }
 .meta span { white-space:nowrap; } details summary { cursor:pointer; font-weight:700; }
-#watch-frame { display:block; max-width:100%; max-height:72vh; object-fit:contain; margin:auto; }
-#watch-frame[hidden] { display:none; }
+#watch-viewport { max-height:72vh; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+#watch-frame { display:block; width:100%; height:auto; }
+#watch-activity { overflow-wrap:anywhere; }
 #watch-list { display:flex; gap:8px; flex-wrap:wrap; padding:0; list-style:none; }
 #watch-list button[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:2px; }
 .watch-only #open-form .row > :first-child, .watch-only #open, .watch-only #api-version,
@@ -69,7 +70,10 @@ a { color:var(--accent); }
   <p id="watch-list-status" class="muted" role="status">Connect before launching an agent task.</p>
   <ul id="watch-list" aria-label="Active sessions"></ul>
   <p id="watch-status" class="muted" role="status">Uses the API address above.</p>
-  <img id="watch-frame" alt="Latest screenshot of the watched browser session" hidden>
+  <p id="watch-activity" class="muted" hidden></p>
+  <div id="watch-viewport" role="region" aria-label="Browser screenshot" tabindex="0" hidden>
+    <img id="watch-frame" alt="Latest screenshot of the watched browser session">
+  </div>
 </section>
 
 <section class="card" id="console-card" hidden>
@@ -103,10 +107,15 @@ let watch = null;
 let frameUrl = null;
 let discovery = null;
 function clearFrame() {
-  $('watch-frame').hidden = true;
+  $('watch-viewport').hidden = true;
+  $('watch-viewport').scrollTop = 0;
   $('watch-frame').removeAttribute('src');
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   frameUrl = null;
+}
+function showWatchActivity(activity = '') {
+  $('watch-activity').textContent = activity;
+  $('watch-activity').hidden = !activity;
 }
 function stopWatch(message = 'Not watching.') {
   const active = watch;
@@ -116,6 +125,7 @@ function stopWatch(message = 'Not watching.') {
     active.controller?.abort();
   }
   clearFrame();
+  showWatchActivity();
   $('watch-stop').disabled = true;
   $('watch-status').textContent = message;
 }
@@ -141,7 +151,8 @@ async function captureFrame(active) {
     const previous = frameUrl;
     frameUrl = URL.createObjectURL(frame);
     $('watch-frame').src = frameUrl;
-    $('watch-frame').hidden = false;
+    $('watch-viewport').hidden = false;
+    if (!active.key) showWatchActivity(decodeURIComponent(response.headers.get('X-Petite-Activity') || ''));
     if (previous) URL.revokeObjectURL(previous);
     $('watch-status').textContent = 'Live · ' + new Date().toLocaleTimeString();
   } catch (error) {
@@ -191,6 +202,7 @@ async function discover(active) {
       startWatch(sessions[0].id, active.server, null, active.key);
     if (watch?.key && !sessions.some(session => session.id === watch.id))
       stopWatch('Session ended or expired.');
+    if (watch?.key) showWatchActivity(sessions.find(session => session.id === watch.id)?.activity);
     const list = $('watch-list');
     for (const item of [...list.children]) {
       if (!sessions.some(session => session.id === item.dataset.id)) item.remove();

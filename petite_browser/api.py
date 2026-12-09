@@ -8,6 +8,7 @@ import hmac
 import json
 import re
 from time import time
+from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -87,7 +88,7 @@ def create_app() -> FastAPI:
         allow_origins=cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Session-Id", "X-Page-Id", "X-Page-Revision", "X-Session-Expires-At"],
+        expose_headers=["X-Session-Id", "X-Page-Id", "X-Page-Revision", "X-Session-Expires-At", "X-Petite-Activity"],
     )
 
     def v2_headers(session) -> dict[str, str]:
@@ -316,6 +317,7 @@ def create_app() -> FastAPI:
     async def v2_text_search(page_id: str, query: str, request: Request, x_session_id: str = Header(alias="X-Session-Id")):
         try:
             session = await request.app.state.v2_session_service.get(x_session_id, page_id)
+            session.watch_activity = f"Searching page for “{' '.join(query.split())[:100]}”"
             markdown = await request.app.state.v2_session_service.text_search(x_session_id, page_id, query)
             return PlainTextResponse(markdown, media_type="text/markdown", headers=v2_headers(session))
         except V2SessionExpiredError as error:
@@ -551,6 +553,7 @@ def create_app() -> FastAPI:
             raise HTTPException(503, "[error:FRAME_UNAVAILABLE]", headers=headers) from error
         finally:
             session.watch_capture_active = False
+        headers["X-Petite-Activity"] = quote(" ".join(session.watch_activity.split()), safe="")
         return Response(frame, media_type="image/png", headers=headers)
 
     @app.get("/v2/watch/frame")
@@ -583,7 +586,8 @@ def create_app() -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         sessions = sorted(watch_sessions(request, watch_key),
                           key=lambda row: row[2].started_at or row[2].last_activity_at, reverse=True)
-        return [{"id": viewer_id, "version": version, "title": session.page.title[:100] or "Opening page…"}
+        return [{"id": viewer_id, "version": version, "title": session.page.title[:100] or "Opening page…",
+                 "activity": " ".join(session.watch_activity.split())}
                 for viewer_id, version, session in sessions]
 
     @app.get("/watch/sessions/{viewer_id}/frame")
@@ -674,6 +678,7 @@ def create_app() -> FastAPI:
             if "reload" in payload.ids:
                 if payload.ids != ["reload"]:
                     raise ValueError("Resolve reload alone.")
+                session.watch_activity = "Reloading page"
                 browser = session.browser
                 page = browser.page
                 session.pending_filter_evidence = None
@@ -730,6 +735,7 @@ def create_app() -> FastAPI:
         try:
             session = await request.app.state.v3_session_service.get(x_session_id, page_id)
             page = session.browser.page
+            session.watch_activity = "Editing draft fields"
             args = {"formId": form_id, "values": values}
             edits = await page.evaluate(FORMS, args)
             if edits is None:
@@ -791,6 +797,7 @@ def create_app() -> FastAPI:
             async with observe_action(page) as observer:
                 if await page.evaluate(FORMS, {**args, "approval": detail}) is None:
                     raise HTTPException(409, "[error:BUTTON_UNAVAILABLE]")
+                session.watch_activity = "Clicked reviewed form button"
                 await observer.wait()
             markdown = await service.refresh_after_action(session)
             return PlainTextResponse("Button clicked; verify the result.\n\n" +
@@ -827,6 +834,7 @@ def create_app() -> FastAPI:
             session = await service.get(x_session_id, page_id)
             if not query.strip() or len(" ".join(query.split())) > 120:
                 raise ValueError("invalid query")
+            session.watch_activity = f"Searching page for “{' '.join(query.split())[:100]}”"
             if query.strip().casefold() in {
                 "size", "sizes", "product size", "product sizes", "bottle size",
                 "bottle sizes", "size options", "available sizes", "size availability",
@@ -898,6 +906,7 @@ def create_app() -> FastAPI:
             before_load = None
             observer = await stack.enter_async_context(observe_action(page))
             if action == "back":
+                session.watch_activity = "Going back"
                 url = page.url
                 response = await page.go_back(wait_until="domcontentloaded", timeout=15000)
                 if response is None and page.url == url:
@@ -910,6 +919,14 @@ def create_app() -> FastAPI:
                     if element is None:
                         raise HTTPException(409, "[error:CONTROL_UNAVAILABLE]")
                     kind = action[0]
+                    session.watch_activity = {
+                        "a": "Applying filters or sort order",
+                        "g": "Opening filters or sort options",
+                        "d": "Opening choices",
+                        "s": "Selecting a dropdown option",
+                        "p": "Selecting an option",
+                        "k": "Changing a filter or sort option",
+                    }[kind]
                     if kind == "k" and (session.pending_filter_evidence is None
                                         or session.pending_filter_evidence[0] != page.url):
                         session.pending_filter_evidence = (page.url, await page.evaluate(LOAD_EVIDENCE))
