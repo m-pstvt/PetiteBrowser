@@ -29,6 +29,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/m-pstvt/petite-browser
+          flavor: latest=false
           tags: |
             type=ref,event=tag
             type=raw,value=latest
@@ -45,10 +46,35 @@ jobs:
         env:
           PETITE_IMAGE: ghcr.io/m-pstvt/petite-browser:latest
         run: |
-          trap 'docker compose -f compose.trial.yaml down' EXIT
+          set -o pipefail
+          cleanup() {
+            local result=$?
+            if (( result != 0 )); then
+              docker compose -f compose.trial.yaml ps -a || true
+              docker compose -f compose.trial.yaml logs --no-color || true
+            fi
+            docker compose -f compose.trial.yaml down || true
+            return "$result"
+          }
+          trap cleanup EXIT
           docker compose -f compose.trial.yaml up -d --pull never
-          curl --fail --silent --show-error --retry 15 --retry-connrefused http://127.0.0.1:8000/openapi.json -o /dev/null
-          curl --fail --silent --show-error --retry 15 --retry-connrefused http://127.0.0.1:8090/api/tasks | jq -e '.tasks[] | select(.id == "trial-warehouse")'
+
+          wait_for_http() {
+            local deadline=$((SECONDS + 60))
+            until curl --fail --silent --output /dev/null --connect-timeout 2 --max-time 5 "$1"; do
+              if (( SECONDS >= deadline )); then
+                echo "Timed out waiting for $1" >&2
+                return 1
+              fi
+              sleep 1
+            done
+          }
+          wait_for_http http://127.0.0.1:8000/openapi.json
+          wait_for_http http://127.0.0.1:8090/api/tasks
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8090/api/tasks | jq -e '
+            [.tasks[].id] as $ids |
+            ["trial-warehouse", "trial-dependent-form", "trial-fitment-dialog", "trial-compare-depots"] - $ids == []
+          '
           curl --fail --silent --show-error --max-time 90 -X POST http://127.0.0.1:8090/api/trial/smoke | jq -e '.status == "passed" and .result == "12 units in stock, £18.50 per unit"'
 
       - name: Publish the tested image
