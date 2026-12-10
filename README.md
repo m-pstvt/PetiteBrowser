@@ -8,12 +8,15 @@ focused context rather than exposing an entire rendered page at once.
 
 ## Try it in five minutes
 
-Start the API and dashboard from the published image. You only need Docker
-with Compose; no repository checkout, Python setup, or API keys:
+The published image supports **Linux amd64**. There is no native ARM64 image
+yet, and the demo has not been validated on Apple Silicon.
+
+Start the API and dashboard with Docker Compose. No checkout, Python setup,
+or API keys are needed for the smoke check:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/m-pstvt/PetiteBrowser/main/compose.trial.yaml
-docker compose -f compose.trial.yaml up -d
+PETITE_IMAGE=ghcr.io/m-pstvt/petite-browser:v0.1.6 docker compose -f compose.trial.yaml up -d
 ```
 
 1. Open [the dashboard](http://127.0.0.1:8090/) and click **Run no-key check**.
@@ -44,9 +47,22 @@ starting Compose. Open [Live sessions](http://127.0.0.1:8090/watch), enter that
 key, and connect before clicking **Execute tasks**. The trial binds both ports
 to localhost. Stop it with `docker compose -f compose.trial.yaml down`.
 
-If the published image predates the trial and the dashboard has no **Try Petite
-Browser** section, start from a current checkout with `docker compose up --build`,
-or pull the next published release.
+### What the agent sees
+
+Petite shows the destination label without repeating the full URL. For example,
+the [GOV.UK council lookup](https://www.gov.uk/find-local-council) returned:
+
+```text
+- Your local authority is City of Westminster.
+- Go to City of Westminster website [l34]
+```
+
+If the task asks for the URL, the agent calls `resolve_handles` with `["l34"]`
+and the current session ID. It gets the exact destination without opening it:
+
+```text
+- [l34] Go to City of Westminster website — https://www.westminster.gov.uk/
+```
 
 ## Why use it?
 
@@ -154,9 +170,10 @@ docker run --rm -p 8000:8000 petite-browser
 
 The API is then available at `http://127.0.0.1:8000`.
 
-To run the local MCP adapter after the API is running:
+To run the local MCP adapter from a repository checkout after the API is running:
 
 ```bash
+python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 .venv/bin/petite-browser-mcp --server http://127.0.0.1:8000
 ```
@@ -164,13 +181,6 @@ To run the local MCP adapter after the API is running:
 Configure your MCP client to launch `petite-browser-mcp` over stdio. It uses
 the V3 browser API by default; pass `--api-version v2` to use the previous
 reading-only interface.
-
-For a published Python package release, an MCP client can run the adapter
-without installing Chromium on the client machine:
-
-```bash
-uvx petite-browser --server http://127.0.0.1:8000
-```
 
 Start the Docker API first. Replace the URL with the backend address reachable
 from the MCP client, or set `PETITE_SERVER` in the client's environment. The
