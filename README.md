@@ -65,7 +65,16 @@ The goal is not to hide information permanently. The first response exposes a
 compact reading view, while links, disclosures, text ranges, media, repeated
 items, and lower viewports can be requested on demand.
 
-## Benchmark snapshot
+## Live V3 trial
+
+On 2026-12-10, `qwen/qwen3.8-flash` returned answers for all four **Live V3**
+presets, including a multi-page GOV.UK calculator and a wind-chill result
+displayed in a form field. The batch used **295,351 model tokens** and cost
+**1.88¢** in reported model charges. Reproduce it from **Live V3** in the
+dashboard. This was one run, not a verified accuracy score or a comparison with
+V2 or other tools.
+
+## Read-only benchmark snapshot
 
 This earlier read-only benchmark predates the V3 MCP default. Five tasks were
 run with the same prompts and pages. On this set, Petite Browser used 26–55%
