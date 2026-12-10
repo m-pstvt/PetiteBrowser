@@ -10,6 +10,7 @@ from time import monotonic
 
 from benchmark.compare import Usage
 from benchmark.compare_web_search import OpenRouterClient, total_cost
+from benchmark.trial_tasks import TASKS
 from petite_browser.mcp_server import PetiteAPI, _server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,20 +96,23 @@ async def smoke(server, url):
         await trial.close()
 
 
-async def model_demo(server, url, key, model, max_steps, status):
+async def model_demo(server, url, key, model, max_steps, status, *, task_id=TRIAL_ID):
     started = monotonic()
     trial = Trial(server, url)
     allowed = {"open_page", "follow_link", "get_page", "search_page", "get_text",
-               "resolve_handles", "fill_form", "browser_action"}
+               "resolve_handles", "fill_form", "browser_action", "overlay"}
     tools = [{"type": "function", "function": {"name": tool.name, "description": tool.description,
                                               "parameters": tool.inputSchema}}
              for tool in await trial.mcp.list_tools() if tool.name in allowed]
     client = OpenRouterClient(api_key=key, model=model, timeout=90, max_tokens=3200)
     guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    case = TASKS.get(task_id)
+    prompt = case["prompt"] if case else TRIAL_PROMPT
     messages = [{"role": "system", "content": guide},
-                {"role": "user", "content": f"Starting URL: {url}\nTask: {TRIAL_PROMPT}"}]
+                {"role": "user", "content": f"Starting URL: {url}\nTask: {prompt}"}]
     usage = Usage()
     turns, actions = [], []
+    evidence = set()
     answer = ""
     finish_reason = None
     model_used = model
@@ -141,9 +145,18 @@ async def model_demo(server, url, key, model, max_steps, status):
                 except Exception:
                     output = "[error:TRIAL_TOOL_FAILED] Check the arguments and current page."
                 actions.append(name)
+                for expected in case["evidence"] if case else (EXPECTED,):
+                    if expected.casefold() in output.casefold():
+                        evidence.add(expected)
                 messages.append({"role": "tool", "tool_call_id": entry["id"], "content": output})
     finally:
         await trial.close()
+    required_facts = case["facts"] if case else (r"\b12\b", r"18\.50")
+    expected_evidence = case["evidence"] if case else (EXPECTED,)
+    checked = all(item in evidence for item in expected_evidence) and all(
+        re.search(pattern, answer, re.I) for pattern in required_facts
+    )
     return {"answer": answer, "model_used": model_used, "finish_reason": finish_reason,
+            "trial_check": "Matched expected facts and browser evidence" if checked else "Expected facts or browser evidence missing",
             "tool_call_count": len(actions), "usage": asdict(usage), "cost": total_cost(turns),
             "elapsed_seconds": round(monotonic() - started, 3)}

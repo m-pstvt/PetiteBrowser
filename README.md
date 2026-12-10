@@ -25,6 +25,12 @@ docker compose -f compose.trial.yaml up -d
    uses the V3 MCP tools and should return the same quantity and price.
    This step incurs model charges.
 
+For more than a smoke test, click **Try V3 interactions**. It preselects
+three synthetic tasks: a shipping quote with a dependent dropdown and
+checkbox, a fitment dialog with a price comparison, and two depot lookups
+that require fresh form handles after navigation. These run only against
+Petite V3 and use no personal or real vehicle data.
+
 To watch the agent, set your own `PETITE_WATCH_KEY` (at least 32 bytes) before
 starting Compose. Open [Live sessions](http://127.0.0.1:8090/watch), enter that
 key, and connect before clicking **Execute tasks**. The trial binds both ports

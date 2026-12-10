@@ -37,6 +37,7 @@ from benchmark.compare import (  # noqa: E402
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
 from benchmark.task_eval import load_tasks  # noqa: E402
 from benchmark import trial  # noqa: E402
+from benchmark.trial_tasks import PAGES as TRIAL_PAGES, TASKS as TRIAL_TASKS  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
 TASKS_PATH = ROOT / "benchmark" / "tasks" / "demo.json"
@@ -65,6 +66,7 @@ class RunRequest(BaseModel):
     hyperbrowser_api_key: str = Field(default="", max_length=500)
     hyperbrowser_model: str = Field(default="gemini-2.5-flash", min_length=1, max_length=100)
     openrouter_api_key: str = Field(min_length=1, max_length=500)
+    trial_id: str = trial.TRIAL_ID
     trial: bool = False
 
 
@@ -222,8 +224,8 @@ def _execute_petite_action(petite: PetiteTool, arguments: dict[str, Any], status
 def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
     if request.trial:
         return asyncio.run(trial.model_demo(
-            DEFAULT_PETITE_SERVER, TRIAL_URL, request.openrouter_api_key,
-            request.model, request.max_steps, status,
+            DEFAULT_PETITE_SERVER, request.url, request.openrouter_api_key,
+            request.model, request.max_steps, status, task_id=request.trial_id,
         ))
     started = time.monotonic()
     status("opening Petite Browser")
@@ -527,10 +529,15 @@ def _run_job(job_id: str, request: RunRequest) -> None:
         except Exception as error:  # surfaced in the UI, without exposing the key
             return name, {"status": "error", "message": f"{type(error).__name__}: {error}"}
 
-    futures = [_workers.submit(run_one, name, function) for name, function in functions.items()]
-    for future in as_completed(futures):
-        name, result = future.result()
+    if len(functions) == 1:
+        name, function = next(iter(functions.items()))
+        name, result = run_one(name, function)
         _set_arm(job_id, name, **result)
+    else:
+        futures = [_workers.submit(run_one, name, function) for name, function in functions.items()]
+        for future in as_completed(futures):
+            name, result = future.result()
+            _set_arm(job_id, name, **result)
 
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -556,6 +563,8 @@ async def tasks() -> dict[str, Any]:
     try:
         values: list[dict[str, Any]] = [{"id": trial.TRIAL_ID, "suite": "trial", "url": TRIAL_URL,
                                         "prompt": trial.TRIAL_PROMPT, "trial": True}]
+        values.extend({"id": task_id, "suite": "V3 interactions", "url": f"{TRIAL_URL}/{task['path']}",
+                       "prompt": task["prompt"], "trial": True} for task_id, task in TRIAL_TASKS.items())
         for suite, path in (("demo", TASKS_PATH), ("coverage", COVERAGE_TASKS_PATH)):
             for task in load_tasks(path):
                 task = {**task, "suite": suite}
@@ -574,6 +583,13 @@ async def trial_home() -> HTMLResponse:
 @app.get("/trial/stock", response_class=HTMLResponse)
 async def trial_stock() -> HTMLResponse:
     return HTMLResponse(trial.STOCK)
+
+
+@app.get("/trial/{page}", response_class=HTMLResponse)
+async def trial_page(page: str) -> HTMLResponse:
+    if page not in TRIAL_PAGES:
+        raise HTTPException(404, "Unknown trial page")
+    return HTMLResponse(TRIAL_PAGES[page])
 
 
 @app.post("/api/trial/smoke")
@@ -607,8 +623,12 @@ async def models(request: ModelsRequest) -> dict[str, Any]:
 @app.post("/api/run")
 async def run(request: RunRequest) -> dict[str, str]:
     if request.trial:
+        task = TRIAL_TASKS.get(request.trial_id)
+        if task is None and request.trial_id != trial.TRIAL_ID:
+            raise HTTPException(422, "Unknown interaction preset")
         request = request.model_copy(update={
-            "url": TRIAL_URL, "prompt": trial.TRIAL_PROMPT, "petite": True,
+            "url": f"{TRIAL_URL}/{task['path']}" if task else TRIAL_URL,
+            "prompt": task["prompt"] if task else trial.TRIAL_PROMPT, "petite": True,
             "jina": False, "web_search": False, "hyperbrowser": False,
         })
     parsed = urlparse(request.url)

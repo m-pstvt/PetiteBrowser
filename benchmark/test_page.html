@@ -61,7 +61,8 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
   <h2 id="trial-heading">Try Petite Browser</h2>
   <p class="note">Use sample warehouse data to check V3 navigation and a form. No account or live website needed.</p>
   <div class="task-actions"><button class="secondary small" id="trial-smoke" type="button">Run no-key check</button>
-    <a class="mode" href="/?trial=1">Try with a model →</a></div>
+    <a class="mode" href="/?trial=1">Try with a model →</a>
+    <a class="mode" href="/?trial=v3">Try V3 interactions →</a></div>
   <p id="trial-result" role="status" aria-live="polite"></p>
 </section>
 <details class="card settings">
@@ -126,7 +127,7 @@ for (const button of document.querySelectorAll('[data-toggle]')) {
   });
 }
 let savedTasks = [];
-const trialMode = new URLSearchParams(location.search).has('trial');
+const trialMode = new URLSearchParams(location.search).get('trial');
 $('trial-smoke').addEventListener('click', async () => {
   const button = $('trial-smoke');
   button.disabled = true;
@@ -151,7 +152,8 @@ function renderTaskChecklist() {
   checklist.replaceChildren(...savedTasks.map((task, index) => {
     const label = document.createElement('label'); label.className = 'task-check';
     const input = document.createElement('input'); input.type = 'checkbox'; input.dataset.taskIndex = String(index);
-    input.checked = trialMode && task.trial === true;
+    input.checked = trialMode === 'v3' ? task.suite === 'V3 interactions' :
+                    trialMode === '1' && task.id === 'trial-warehouse';
     input.addEventListener('change', updateTaskCount);
     const body = document.createElement('span');
     body.append(document.createTextNode((task.suite || 'task') + ' · ' + task.id));
@@ -231,6 +233,7 @@ function metricTable(result, requestedModel) {
   const usage = result.usage || {};
   const values = [['Model used', result.model_used || requestedModel || '—'], ['Model tokens', usage.total_tokens ?? '—'], ['Prompt tokens', usage.prompt_tokens ?? '—'], ['Completion tokens', usage.completion_tokens ?? '—'], ['Model API calls', usage.api_calls ?? '—'], ['Reported model cost', result.cost == null ? 'unreported' : '$' + result.cost], ['Elapsed', result.elapsed_seconds == null ? '—' : result.elapsed_seconds + 's']];
   if (result.tool_call_count != null) values.push(['Tool calls', result.tool_call_count]);
+  if (result.trial_check) values.push(['Trial check', result.trial_check]);
   if (result.jina_pages != null) values.push(['Jina pages read', result.jina_pages]);
   if (result.source_characters != null) values.push(['Retrieved characters', result.source_characters]);
   if (result.jina_usage_tokens != null) values.push(['Jina usage tokens', result.jina_usage_tokens]);
@@ -289,6 +292,7 @@ function requestPayload(task = null) {
     petite_server: $('petite-server').value.trim(),
     max_steps: Number($('max-steps').value),
     trial: task?.trial === true,
+    trial_id: task?.trial ? task.id : 'trial-warehouse',
     petite: $('run-petite').checked,
     jina: $('run-jina').checked,
     web_search: $('run-search').checked,
