@@ -30,10 +30,11 @@ from benchmark.compare import (  # noqa: E402
 
 
 class OpenRouterClient:
-    def __init__(self, *, api_key: str, model: str, timeout: int) -> None:
+    def __init__(self, *, api_key: str, model: str, timeout: int, max_tokens: int = 800) -> None:
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.max_tokens = max_tokens
         self.endpoint = "https://openrouter.ai/api/v1/chat/completions"
 
     def complete(
@@ -52,7 +53,7 @@ class OpenRouterClient:
                 "tools": tools,
                 "tool_choice": tool_choice,
                 "temperature": 0,
-                "max_tokens": 800,
+                "max_tokens": self.max_tokens,
                 "stream": False,
             },
             headers={

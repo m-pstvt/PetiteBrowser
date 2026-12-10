@@ -33,10 +33,28 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest
 
-      - name: Build and publish image
+      - name: Build image
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Validate the trial from the image
+        env:
+          PETITE_IMAGE: ghcr.io/m-pstvt/petite-browser:latest
+        run: |
+          trap 'docker compose -f compose.trial.yaml down' EXIT
+          docker compose -f compose.trial.yaml up -d --pull never
+          curl --fail --silent --show-error --retry 15 --retry-connrefused http://127.0.0.1:8000/openapi.json -o /dev/null
+          curl --fail --silent --show-error --retry 15 --retry-connrefused http://127.0.0.1:8090/api/tasks | jq -e '.tasks[] | select(.id == "trial-warehouse")'
+          curl --fail --silent --show-error --max-time 90 -X POST http://127.0.0.1:8090/api/trial/smoke | jq -e '.status == "passed" and .result == "12 units in stock, £18.50 per unit"'
+
+      - name: Publish the tested image
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || docker push "$tag"
+          done <<< "$IMAGE_TAGS"

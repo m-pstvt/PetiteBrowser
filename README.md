@@ -6,6 +6,34 @@ Petite Browser is a free and open-source, Markdown-first browser layer for LLM
 agents. It is designed for reading web pages and navigating them with a small,
 focused context rather than exposing an entire rendered page at once.
 
+## Try it in five minutes
+
+Start the API and dashboard from the published image. You only need Docker
+with Compose; no repository checkout, Python setup, or API keys:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/m-pstvt/PetiteBrowser/main/compose.trial.yaml
+docker compose -f compose.trial.yaml up -d
+```
+
+1. Open [the dashboard](http://127.0.0.1:8090/) and click **Run no-key check**.
+   Petite opens the sample warehouse, follows **Stock lookup**, and submits
+   a synthetic form. Expect **Passed: 12 units in stock, £18.50 per unit**.
+2. Optionally, click **Try with a model**. The warehouse preset is selected
+   automatically. Enter your OpenRouter key, pick a tool-calling model (for
+   example, `openai/gpt-6-luna`), and click **Execute tasks**. The model
+   uses the V3 MCP tools and should return the same quantity and price.
+   This step incurs model charges.
+
+To watch the agent, set your own `PETITE_WATCH_KEY` (at least 32 bytes) before
+starting Compose. Open [Live sessions](http://127.0.0.1:8090/watch), enter that
+key, and connect before clicking **Execute tasks**. The trial binds both ports
+to localhost. Stop it with `docker compose -f compose.trial.yaml down`.
+
+If the published image predates the trial and the dashboard has no **Try Petite
+Browser** section, start from a current checkout with `docker compose up --build`,
+or pull the next published release.
+
 ## Why use it?
 
 Petite Browser helps agents:

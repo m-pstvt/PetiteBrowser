@@ -13,6 +13,7 @@ services:
     environment:
       # Internal URL for dashboard worker requests.
       PETITE_SERVER: http://api:8000
+      PETITE_TRIAL_ORIGIN: http://dashboard:8090
       # URL used by JavaScript in the user's browser (not the Docker hostname).
       PETITE_PUBLIC_SERVER: http://127.0.0.1:${PETITE_API_PORT:-8000}
     depends_on:

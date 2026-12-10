@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 import json
@@ -35,6 +36,7 @@ from benchmark.compare import (  # noqa: E402
 )
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
 from benchmark.task_eval import load_tasks  # noqa: E402
+from benchmark import trial  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
 TASKS_PATH = ROOT / "benchmark" / "tasks" / "demo.json"
@@ -44,6 +46,7 @@ DEFAULT_PETITE_SERVER = os.environ.get("PETITE_SERVER", "http://127.0.0.1:8000")
 # PETITE_SERVER is used by dashboard workers inside Docker. The interactive
 # browser page runs in the user's browser, so it needs a host-reachable URL.
 PUBLIC_PETITE_SERVER = os.environ.get("PETITE_PUBLIC_SERVER", "http://127.0.0.1:8000")
+TRIAL_URL = os.environ.get("PETITE_TRIAL_ORIGIN", "http://127.0.0.1:8090").rstrip("/") + "/trial"
 PAGE = PAGE.replace("http://127.0.0.1:8000", DEFAULT_PETITE_SERVER)
 BROWSE_PAGE = BROWSE_PAGE.replace("http://127.0.0.1:8000", PUBLIC_PETITE_SERVER)
 
@@ -62,6 +65,7 @@ class RunRequest(BaseModel):
     hyperbrowser_api_key: str = Field(default="", max_length=500)
     hyperbrowser_model: str = Field(default="gemini-2.5-flash", min_length=1, max_length=100)
     openrouter_api_key: str = Field(min_length=1, max_length=500)
+    trial: bool = False
 
 
 class ModelsRequest(BaseModel):
@@ -216,6 +220,11 @@ def _execute_petite_action(petite: PetiteTool, arguments: dict[str, Any], status
     return output
 
 def _petite_arm(request: RunRequest, status: Callable[[str], None]) -> dict[str, Any]:
+    if request.trial:
+        return asyncio.run(trial.model_demo(
+            DEFAULT_PETITE_SERVER, TRIAL_URL, request.openrouter_api_key,
+            request.model, request.max_steps, status,
+        ))
     started = time.monotonic()
     status("opening Petite Browser")
     petite = PetiteTool(request.petite_server, request.url)
@@ -545,7 +554,8 @@ async def browse() -> HTMLResponse:
 @app.get("/api/tasks")
 async def tasks() -> dict[str, Any]:
     try:
-        values: list[dict[str, Any]] = []
+        values: list[dict[str, Any]] = [{"id": trial.TRIAL_ID, "suite": "trial", "url": TRIAL_URL,
+                                        "prompt": trial.TRIAL_PROMPT, "trial": True}]
         for suite, path in (("demo", TASKS_PATH), ("coverage", COVERAGE_TASKS_PATH)):
             for task in load_tasks(path):
                 task = {**task, "suite": suite}
@@ -554,6 +564,24 @@ async def tasks() -> dict[str, Any]:
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"could not load task list: {error}") from error
     return {"tasks": values}
+
+
+@app.get("/trial", response_class=HTMLResponse)
+async def trial_home() -> HTMLResponse:
+    return HTMLResponse(trial.HOME)
+
+
+@app.get("/trial/stock", response_class=HTMLResponse)
+async def trial_stock() -> HTMLResponse:
+    return HTMLResponse(trial.STOCK)
+
+
+@app.post("/api/trial/smoke")
+async def trial_smoke() -> dict[str, Any]:
+    try:
+        return await trial.smoke(DEFAULT_PETITE_SERVER, TRIAL_URL)
+    except Exception as error:
+        raise HTTPException(502, f"Trial failed: {error}") from error
 
 
 @app.post("/api/models")
@@ -578,6 +606,11 @@ async def models(request: ModelsRequest) -> dict[str, Any]:
 
 @app.post("/api/run")
 async def run(request: RunRequest) -> dict[str, str]:
+    if request.trial:
+        request = request.model_copy(update={
+            "url": TRIAL_URL, "prompt": trial.TRIAL_PROMPT, "petite": True,
+            "jina": False, "web_search": False, "hyperbrowser": False,
+        })
     parsed = urlparse(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=422, detail="url must be an absolute http(s) URL")

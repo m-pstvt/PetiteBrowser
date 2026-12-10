@@ -57,6 +57,13 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
 <header class="hero"><div><p class="eyebrow">Web task benchmark</p><h1>Petite Browser comparison</h1><p class="muted">Give the model a starting URL and optional tools. It decides what to retrieve and when to stop.</p></div><nav aria-label="Browser tools"><a class="mode" href="/watch">Live sessions →</a> <a class="mode" href="/browse">Browser debugger →</a></nav></header>
 
 <form id="run-form">
+<section class="card" aria-labelledby="trial-heading">
+  <h2 id="trial-heading">Try Petite Browser</h2>
+  <p class="note">Use sample warehouse data to check V3 navigation and a form. No account or live website needed.</p>
+  <div class="task-actions"><button class="secondary small" id="trial-smoke" type="button">Run no-key check</button>
+    <a class="mode" href="/?trial=1">Try with a model →</a></div>
+  <p id="trial-result" role="status" aria-live="polite"></p>
+</section>
 <details class="card settings">
   <summary><span>Provider settings</span><span class="muted">keys hidden by default</span></summary>
   <p class="note">Keys are sent to this local dashboard only for the selected run and are never saved. Use HTTPS/authentication before exposing this server beyond localhost.</p>
@@ -119,6 +126,22 @@ for (const button of document.querySelectorAll('[data-toggle]')) {
   });
 }
 let savedTasks = [];
+const trialMode = new URLSearchParams(location.search).has('trial');
+$('trial-smoke').addEventListener('click', async () => {
+  const button = $('trial-smoke');
+  button.disabled = true;
+  $('trial-result').textContent = 'Opening the sample site, following its link, and submitting the form…';
+  try {
+    const response = await fetch('/api/trial/smoke', {method: 'POST'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Trial failed');
+    $('trial-result').textContent = 'Passed: ' + result.result;
+  } catch (error) {
+    $('trial-result').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 function updateTaskCount() {
   const count = document.querySelectorAll('#task-checklist input[type=checkbox]:checked').length;
   $('task-count').textContent = count + ' selected';
@@ -128,6 +151,7 @@ function renderTaskChecklist() {
   checklist.replaceChildren(...savedTasks.map((task, index) => {
     const label = document.createElement('label'); label.className = 'task-check';
     const input = document.createElement('input'); input.type = 'checkbox'; input.dataset.taskIndex = String(index);
+    input.checked = trialMode && task.trial === true;
     input.addEventListener('change', updateTaskCount);
     const body = document.createElement('span');
     body.append(document.createTextNode((task.suite || 'task') + ' · ' + task.id));
@@ -135,6 +159,11 @@ function renderTaskChecklist() {
     label.append(input, body); return label;
   }));
   updateTaskCount();
+}
+if (trialMode) {
+  document.querySelector('.settings').open = true;
+  $('run-jina').checked = false;
+  $('run-search').checked = false;
 }
 async function loadTasks() {
   try {
@@ -259,6 +288,7 @@ function requestPayload(task = null) {
     hyperbrowser_model: 'gemini-2.5-flash',
     petite_server: $('petite-server').value.trim(),
     max_steps: Number($('max-steps').value),
+    trial: task?.trial === true,
     petite: $('run-petite').checked,
     jina: $('run-jina').checked,
     web_search: $('run-search').checked,
