@@ -3,6 +3,7 @@ services:
     build: .
     environment:
       PETITE_WATCH_KEY: "${PETITE_WATCH_KEY:-}"
+      PETITE_V3_COLLECTION_PREVIEW: "${PETITE_V3_COLLECTION_PREVIEW:-inline}"
     ports:
       - "${PETITE_API_PORT:-8000}:8000"
 

@@ -242,16 +242,23 @@ class V2Session:
     watch_activity: str = "Opening page"
 
 
+COLLECTION_PREVIEW_DEFER_CHARS = 6000
+_COLLECTION_POSITION = re.compile(r"\b(?:list|slide|item)\s+(\d+)\s*(?:of|/)\s*(\d+)\b", re.I)
+
+
 class V2SessionService:
     """Create compact, viewport-scoped pages without OCR."""
 
     def __init__(self, *, browser_factory: Callable[..., BrowserSession] = BrowserSession,
                  now: Callable[[], datetime] | None = None,
-                 graph_enabled: bool = True, preserve_overlays: bool = False) -> None:
+                 graph_enabled: bool = True, preserve_overlays: bool = False,
+                 collection_preview: bool = False, collection_preview_defer: bool = True) -> None:
         self._browser_factory = browser_factory
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._graph_enabled = graph_enabled
         self._preserve_overlays = preserve_overlays
+        self._collection_preview = collection_preview
+        self._collection_preview_defer = collection_preview_defer
         self._sessions: dict[str, V2Session] = {}
 
     def _register_link(self, session: V2Session, href: str, label: str = "") -> str:
@@ -939,7 +946,8 @@ class V2SessionService:
                 include_chrome=False, max_items=100,
             )
 
-        members = payload.get("rows", []) if payload["kind"] == "table_rows" else payload.get("members", [])
+        kind = payload["kind"]
+        members = payload.get("rows", []) if kind in {"table_rows", "collection_rows"} else payload.get("members", [])
         if selector == "all":
             start, count = 0, len(members)
         elif selector:
@@ -948,6 +956,13 @@ class V2SessionService:
             start, count = int(payload.get("shown", 0)), 10
         if count < 1 or (selector != "all" and count > 500) or start < 0 or start >= len(members):
             raise ValueError("deferred range must address 1-500 existing items")
+        if kind == "collection_rows":
+            selected_rows = members[start:start + count]
+            end = start + len(selected_rows)
+            return "\n".join([
+                f"## {label} [{handle_id};items:{start}-{end - 1}/{len(members)}]",
+                "", *payload.get("shared", []), *selected_rows,
+            ]).rstrip() + "\n"
         if payload["kind"] == "table_rows":
             selected_rows = members[start:start + count]
             end = start + len(selected_rows)
@@ -2789,6 +2804,7 @@ class V2SessionService:
                 if not members:
                     return
             total_items = len(members) if viewport_band else int(repeat.get("items", len(members)))
+            header_index = len(lines)
             lines.append(f"{'  ' * depth}- {descriptor}; items:{total_items}; fields:{core}]")
             def semantic_headings(node: dict[str, Any]) -> list[str]:
                 values: list[str] = []
@@ -2816,6 +2832,7 @@ class V2SessionService:
             ] if member_values else []
             if shared:
                 lines.append(f"{'  ' * (depth + 1)}- Shared: {' · '.join(compact(value) for value in shared)}")
+            first_row = len(lines)
             primary = node is primary_repeat_node and repeat_key(repeat) == primary_repeat_value_key
             limit = min(50, total_items) if kind == "link_strip" else max(100, max_items) if primary else max_items
             detailed_visible = 0
@@ -2881,6 +2898,38 @@ class V2SessionService:
                     f"{'  ' * (depth + 1)}- {remaining} more items "
                     f"[{handle_id};items:{len(members)}]"
                 )
+            if (self._collection_preview and not viewport_band and not fragment_title
+                    and not remaining and total_items >= 2
+                    and emitted_items == total_items == len(members)
+                    and (not primary or detailed_visible == total_items)):
+                title = "Carousel" if carousel else "Links" if kind == "link_strip" else "Items"
+                rows = [line.lstrip() for line in lines[first_row:]]
+                shared_lines = [line.lstrip() for line in lines[header_index + 1:first_row]]
+                # Geometry counts only the detected group. An explicit wider
+                # carousel/list count is stronger evidence that it is partial.
+                declared_counts = {int(count) for row in rows
+                                   for _, count in _COLLECTION_POSITION.findall(row)}
+                if declared_counts and max(declared_counts) > total_items:
+                    if len(declared_counts) == 1:
+                        lines[header_index] = f"{'  ' * depth}- {title} ({total_items} of {max(declared_counts)} captured)"
+                    return
+                label = " ".join((node.get("ax_name") or node.get("label") or "").split())
+                # Keep primary collections inline. For a bulky secondary
+                # collection with its own label, retain the exact projected
+                # rows behind resolve. An anonymous block stays discoverable inline.
+                if (self._collection_preview_defer and not primary and label
+                        and sum(map(len, rows)) >= COLLECTION_PREVIEW_DEFER_CHARS):
+                    rect = ",".join(str(value) for value in (node.get("rect") or []))
+                    handle_id = register_deferred(f"collection:{rect}:{repeat_key(repeat)}", {
+                        "kind": "collection_rows", "label": label, "rows": rows,
+                        "shared": shared_lines, "shown": 0,
+                    })
+                    lines[header_index:] = [
+                        f"{'  ' * depth}- {label} [{handle_id};items:{total_items}]"
+                    ]
+                else:
+                    count_label = f"all {total_items}" if declared_counts == {total_items} else str(total_items)
+                    lines[header_index] = f"{'  ' * depth}- {title} ({count_label} captured)"
 
         def merge_price_children(children: list[dict[str, Any]]) -> list[dict[str, Any]]:
             """Join adjacent currency/decimal spans from retail price widgets."""

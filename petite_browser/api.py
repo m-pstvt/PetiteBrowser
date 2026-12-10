@@ -69,7 +69,12 @@ def create_app() -> FastAPI:
     # Keep V2 as a clean subtree-rendering baseline. V3 uses the same
     # browser/session machinery with the bounded PPG enabled.
     v2_service = V2SessionService(graph_enabled=False)
-    v3_service = V2SessionService(graph_enabled=True, preserve_overlays=True)
+    collection_preview = os.environ.get("PETITE_V3_COLLECTION_PREVIEW", "inline")
+    v3_service = V2SessionService(
+        graph_enabled=True, preserve_overlays=True,
+        collection_preview=collection_preview in {"inline", "1"},
+        collection_preview_defer=collection_preview == "1",
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

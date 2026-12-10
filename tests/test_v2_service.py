@@ -323,6 +323,64 @@ def test_v2_projection_uses_ppg_collection_when_browser_repeat_metadata_is_absen
     run(service.close_all())
 
 
+def test_collection_preview_marks_complete_blocks_and_preserves_deferred_rows(monkeypatch):
+    monkeypatch.setattr("petite_browser.v2_service.COLLECTION_PREVIEW_DEFER_CHARS", 1)
+    service = V2SessionService(browser_factory=FakeV2Browser, graph_enabled=False, collection_preview=True)
+    session, _ = run(service.create(url="https://example.test"))
+
+    def block(y, label, count, total, declared=None):
+        return {
+            "tag": "div", "label": f"{label} collection", "state": "visible", "rect": [0, y, 600, 140],
+            "repeat": {"items": total, "core": ["text", "price"], "indexes": list(range(count))},
+            "children": [
+                {"tag": "article", "state": "visible", "rect": [120 * i, y, 110, 100],
+                 "children": [
+                     {"tag": "h2", "text": f"{label} {i}" if declared is None else f"Item {i + 1} of {declared}: {label} {i}", "state": "visible",
+                      "rect": [120 * i, y, 80, 20]},
+                     {"tag": "p", "text": f"£{10 + i}", "state": "visible",
+                      "rect": [120 * i, y + 24, 60, 20]},
+                 ]}
+                for i in range(count)
+            ],
+        }
+
+    session.page.geometry = {
+        "tag": "main", "state": "visible", "rect": [0, 0, 800, 650],
+        "children": [
+            block(20, "Primary", 4, 4), block(180, "Secondary", 3, 3),
+            block(340, "Partial", 2, 3), block(490, "Advertised", 3, 3, declared=10),
+        ],
+    }
+    output = service._markdown(session)
+    assert "Items (4 captured)" in output
+    assert "Primary 3 · £13" in output
+    assert "Repeated items [block; items:3;" in output  # Partial collection.
+    assert "Items (3 of 10 captured)" in output
+    assert "Item 2 of 10: Advertised 1" in output
+    assert "Secondary 0" not in output
+    deferred = next(key for key, item in session.page.deferred.items() if item["kind"] == "collection_rows")
+    assert f"[{deferred};items:3]" in output
+    result = run(service.resolve(session.id, session.page.id, [f"{deferred}(all)"]))
+    assert "Secondary 0 · £10" in result
+    assert "Secondary 2 · £12" in result
+    subset = run(service.resolve(session.id, session.page.id, [f"{deferred}(1,1)"]))
+    assert "Secondary 1 · £11" in subset
+    assert "Secondary 0" not in subset and "Secondary 2" not in subset
+    service._collection_preview_defer = False
+    inline = service._markdown(session)
+    assert "Items (3 captured)" in inline
+    assert "Secondary 0 · £10" in inline
+    assert f"[{deferred};items:3]" not in inline
+    service._collection_preview = False
+    legacy = service._markdown(session)
+    assert "Items (3 captured)" not in legacy
+    for label, count in (("Primary", 4), ("Secondary", 3), ("Partial", 2)):
+        for i in range(count):
+            row = f"{label} {i} · £{10 + i}"
+            assert row in inline and row in legacy
+    run(service.close_all())
+
+
 def test_v2_repeated_cards_prefer_visible_headline_over_generated_link_label():
     service = V2SessionService(browser_factory=FakeV2Browser, now=lambda: datetime(2026, 8, 2, tzinfo=timezone.utc))
     session, _ = run(service.create(url="https://example.test"))

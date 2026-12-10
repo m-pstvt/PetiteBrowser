@@ -164,6 +164,13 @@ They verify navigation and search on both API versions, plus stacked dialogs,
 reload recovery, and draft forms on the default version. They print tool calls, response
 characters, and elapsed time; they do not measure model tokens.
 
+V3 shows compact collection counts without hiding additional rows. When a page
+reports a larger count, V3 distinguishes the captured rows from that total.
+Set `PETITE_V3_COLLECTION_PREVIEW=0` on the API service to restore the old
+collection labels. Set it to `1` to try deferring labelled secondary collections
+with at least 6,000 rendered row characters behind existing `x…` handles.
+That cutoff is experimental; automatic deferral is off by default. V2 is unchanged.
+
 To run the API and comparison dashboard together:
 
 ```bash
