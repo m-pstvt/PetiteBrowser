@@ -28,6 +28,11 @@ button.secondary { background: transparent; color: inherit; border-color: #aeb9c
 .task-panel { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .task-panel summary { color: var(--accent); }
 .task-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.suite-picker { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:8px; margin:8px 0 12px; }
+.suite-picker button { text-align:left; background:transparent; color:inherit; border-color:var(--line); }
+.suite-picker button[aria-pressed="true"] { border-color:var(--accent); background:#2459d615; }
+.suite-picker button small { display:block; font-weight:400; margin-top:2px; color:var(--muted); }
+.task-check .pill { margin-left:7px; }
 .task-checklist { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:8px; max-height:380px; overflow:auto; padding:8px 0; }
 .task-check { display:flex; gap:8px; align-items:flex-start; margin:0; padding:9px 10px; border:1px solid var(--line); border-radius:9px; font-weight:500; background:#2459d608; }
 .task-check input { width:auto; flex:0 0 auto; margin-top:3px; }
@@ -54,15 +59,14 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
 </style>
 </head>
 <body>
-<header class="hero"><div><p class="eyebrow">Web task benchmark</p><h1>Petite Browser comparison</h1><p class="muted">Give the model a starting URL and optional tools. It decides what to retrieve and when to stop.</p></div><nav aria-label="Browser tools"><a class="mode" href="/watch">Live sessions →</a> <a class="mode" href="/browse">Browser debugger →</a></nav></header>
+<header class="hero"><div><p class="eyebrow">Browser test lab</p><h1>Test Petite Browser</h1><p class="muted">Try V3 interactions or compare tools on read-only tasks.</p></div><nav aria-label="Browser tools"><a class="mode" href="/watch">Live sessions →</a> <a class="mode" href="/browse">Browser debugger →</a></nav></header>
 
 <form id="run-form">
 <section class="card" aria-labelledby="trial-heading">
   <h2 id="trial-heading">Try Petite Browser</h2>
   <p class="note">Use sample warehouse data to check V3 navigation and a form. No account or live website needed.</p>
   <div class="task-actions"><button class="secondary small" id="trial-smoke" type="button">Run no-key check</button>
-    <a class="mode" href="/?trial=1">Try with a model →</a>
-    <a class="mode" href="/?trial=v3">Try V3 interactions →</a></div>
+    <a class="mode" href="/?trial=1">Try the warehouse with a model →</a></div>
   <p id="trial-result" role="status" aria-live="polite"></p>
 </section>
 <details class="card settings">
@@ -74,11 +78,13 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
     <div><label for="model">Model</label><input id="model" list="models" value="openrouter/auto" required><datalist id="models"></datalist></div>
     <button class="secondary small" id="load-models" type="button">Load models</button>
   </div>
+  <div id="comparison-keys">
   <label for="jina-key">Jina API key <span class="muted">(optional; falls back to server JINA_API_KEY)</span></label>
   <div class="row"><input id="jina-key" type="password" autocomplete="off" placeholder="jina_…"><button class="secondary small" type="button" data-toggle="jina-key">Show</button></div>
   <label for="hyperbrowser-key">Hyperbrowser API key <span class="muted">(optional; falls back to server HYPERBROWSER_API_KEY)</span></label>
   <div class="row"><input id="hyperbrowser-key" type="password" autocomplete="off" placeholder="hb_…"><button class="secondary small" type="button" data-toggle="hyperbrowser-key">Show</button></div>
   <p class="note">Hyperbrowser uses its hosted Browser-Use agent and its own supported model. It is an infrastructure baseline; its model token usage is not reported here.</p>
+  </div>
 </details>
 
 <section class="card">
@@ -89,7 +95,12 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
   </div>
   <details id="preset-panel" class="task-panel" open>
     <summary>Preset tasks</summary>
-    <p class="note">Choose one or more saved demo or coverage tasks. They run sequentially and their results remain visible together.</p>
+    <div class="suite-picker" role="group" aria-label="Test category">
+      <button type="button" data-suite="interactive" aria-pressed="true">V3 interactions<small>Repeatable synthetic forms</small></button>
+      <button type="button" data-suite="live" aria-pressed="false">Live V3<small>Real sites and challenges</small></button>
+      <button type="button" data-suite="reading" aria-pressed="false">Reading comparisons<small>Compare extraction tools</small></button>
+    </div>
+    <p class="note" id="suite-description"></p>
     <div class="task-actions"><button class="secondary small" id="select-all-tasks" type="button">Select all</button><button class="secondary small" id="clear-tasks" type="button">Clear</button><button class="secondary small" id="reload-tasks" type="button">Reload</button><span id="task-count" class="note">0 selected</span></div>
     <div id="task-checklist" class="task-checklist"></div>
   </details>
@@ -99,13 +110,16 @@ table { width: 100%; border-collapse: collapse; font-size: .88rem; } td { paddin
     <label for="url">Starting URL</label><input id="url" type="url" value="https://example.com">
     <label for="prompt">What should the agent do?</label><textarea id="prompt" placeholder="Find the first headline and its publication time."></textarea>
   </details>
-  <div class="task-grid"><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div><div class="row"><div><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div></div>
+  <div class="task-grid"><div><label for="max-steps">Maximum model steps</label><input id="max-steps" type="number" min="1" max="30" value="12"></div><div id="comparison-server"><label for="petite-server">Petite API</label><input id="petite-server" value="http://127.0.0.1:8000"></div></div>
+  <p class="note" id="v3-only" hidden>Uses Petite V3 through MCP. No comparison providers are called.</p>
+  <div id="comparison-arms">
   <label>Comparisons</label>
   <div class="checks">
     <label><input id="run-petite" type="checkbox" checked> Petite Browser</label>
     <label><input id="run-jina" type="checkbox" checked> Jina Reader</label>
     <label><input id="run-search" type="checkbox" checked> OpenRouter web search</label>
     <label><input id="run-hyperbrowser" type="checkbox"> Hyperbrowser Browser-Use</label>
+  </div>
   </div>
   <button id="execute" type="submit">Execute tasks</button>
   <p id="error"></p>
@@ -128,6 +142,15 @@ for (const button of document.querySelectorAll('[data-toggle]')) {
 }
 let savedTasks = [];
 const trialMode = new URLSearchParams(location.search).get('trial');
+let category = trialMode === 'live' ? 'live' : trialMode === 'reading' ? 'reading' : 'interactive';
+const selections = new Set();
+const taskCategory = task => task.suite === 'Live V3' ? 'live' : task.trial ? 'interactive' : 'reading';
+const taskLabel = task => task.title || task.id.replace(/^(trial|live)-/, '').replaceAll('-', ' ');
+const suiteDescriptions = {
+  interactive: 'Stable sample sites. Test form fields, dialogs, and navigation without sending personal data.',
+  live: 'Public sites may change or block access. Use these tasks to check real-world behavior, not release stability.',
+  reading: 'Compare read-only answers across Petite, Jina, web search, and Hyperbrowser.',
+};
 $('trial-smoke').addEventListener('click', async () => {
   const button = $('trial-smoke');
   button.disabled = true;
@@ -149,34 +172,60 @@ function updateTaskCount() {
 }
 function renderTaskChecklist() {
   const checklist = $('task-checklist');
+  $('suite-description').textContent = suiteDescriptions[category];
+  for (const button of document.querySelectorAll('[data-suite]'))
+    button.setAttribute('aria-pressed', String(button.dataset.suite === category));
   checklist.replaceChildren(...savedTasks.map((task, index) => {
+    if (taskCategory(task) !== category) return null;
     const label = document.createElement('label'); label.className = 'task-check';
     const input = document.createElement('input'); input.type = 'checkbox'; input.dataset.taskIndex = String(index);
-    input.checked = trialMode === 'v3' ? task.suite === 'V3 interactions' :
-                    trialMode === '1' && task.id === 'trial-warehouse';
-    input.addEventListener('change', updateTaskCount);
+    input.checked = selections.has(task.id);
+    input.addEventListener('change', () => {
+      if (input.checked) selections.add(task.id); else selections.delete(task.id);
+      updateTaskCount();
+    });
     const body = document.createElement('span');
-    body.append(document.createTextNode((task.suite || 'task') + ' · ' + task.id));
+    body.append(document.createTextNode(taskLabel(task)));
+    if (task.challenge) {
+      const badge = document.createElement('span'); badge.className = 'pill'; badge.textContent = 'Challenge';
+      body.append(badge);
+    }
     const prompt = document.createElement('small'); prompt.textContent = task.prompt; body.append(prompt);
     label.append(input, body); return label;
-  }));
+  }).filter(Boolean));
   updateTaskCount();
 }
 if (trialMode) {
   document.querySelector('.settings').open = true;
-  $('run-jina').checked = false;
-  $('run-search').checked = false;
+  if (trialMode === 'live') $('max-steps').value = 20;
 }
+let firstLoad = true;
 async function loadTasks() {
   try {
     const response = await fetch('/api/tasks');
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || 'Task list failed');
     savedTasks = data.tasks || [];
+    if (firstLoad) {
+      for (const task of savedTasks) {
+        if ((trialMode === 'v3' && task.suite === 'V3 interactions') ||
+            (trialMode === 'live' && task.suite === 'Live V3') ||
+            (trialMode === '1' && task.id === 'trial-warehouse')) selections.add(task.id);
+      }
+      firstLoad = false;
+    }
     renderTaskChecklist();
   } catch (error) { $('error').textContent = error.message; }
 }
 let switchingMode = false;
+function syncModeSettings() {
+  const preset = document.querySelector('input[name="task-mode"][value="preset"]').checked;
+  const interactive = preset && category !== 'reading';
+  $('comparison-keys').hidden = interactive;
+  $('comparison-server').hidden = interactive;
+  $('comparison-arms').hidden = interactive;
+  $('v3-only').hidden = !interactive;
+}
 function setTaskMode(mode) {
   if (switchingMode) return;
   switchingMode = true;
@@ -184,6 +233,7 @@ function setTaskMode(mode) {
   $('preset-panel').open = preset;
   $('custom-panel').open = !preset;
   document.querySelector(`input[name="task-mode"][value="${mode}"]`).checked = true;
+  syncModeSettings();
   switchingMode = false;
 }
 for (const input of document.querySelectorAll('input[name="task-mode"]')) {
@@ -194,12 +244,25 @@ for (const panel of [$('preset-panel'), $('custom-panel')]) {
     if (!switchingMode && panel.open) setTaskMode(panel.id === 'preset-panel' ? 'preset' : 'custom');
   });
 }
+for (const button of document.querySelectorAll('[data-suite]')) {
+  button.addEventListener('click', () => {
+    category = button.dataset.suite;
+    if (category === 'live') $('max-steps').value = Math.max(20, Number($('max-steps').value));
+    renderTaskChecklist();
+    syncModeSettings();
+  });
+}
+syncModeSettings();
 $('select-all-tasks').addEventListener('click', () => {
-  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => { input.checked = true; });
+  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => {
+    input.checked = true; selections.add(savedTasks[Number(input.dataset.taskIndex)].id);
+  });
   updateTaskCount();
 });
 $('clear-tasks').addEventListener('click', () => {
-  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => { input.checked = false; });
+  document.querySelectorAll('#task-checklist input[type=checkbox]').forEach(input => {
+    input.checked = false; selections.delete(savedTasks[Number(input.dataset.taskIndex)].id);
+  });
   updateTaskCount();
 });
 $('reload-tasks').addEventListener('click', loadTasks);
@@ -286,17 +349,17 @@ function requestPayload(task = null) {
     prompt: (task ? task.prompt : $('prompt').value).trim(),
     model: $('model').value.trim(),
     openrouter_api_key: $('openrouter-key').value.trim(),
-    jina_api_key: $('jina-key').value.trim(),
-    hyperbrowser_api_key: $('hyperbrowser-key').value.trim(),
+    jina_api_key: task?.trial ? '' : $('jina-key').value.trim(),
+    hyperbrowser_api_key: task?.trial ? '' : $('hyperbrowser-key').value.trim(),
     hyperbrowser_model: 'gemini-2.5-flash',
     petite_server: $('petite-server').value.trim(),
     max_steps: Number($('max-steps').value),
     trial: task?.trial === true,
     trial_id: task?.trial ? task.id : 'trial-warehouse',
-    petite: $('run-petite').checked,
-    jina: $('run-jina').checked,
-    web_search: $('run-search').checked,
-    hyperbrowser: $('run-hyperbrowser').checked,
+    petite: task?.trial === true || $('run-petite').checked,
+    jina: !task?.trial && $('run-jina').checked,
+    web_search: !task?.trial && $('run-search').checked,
+    hyperbrowser: !task?.trial && $('run-hyperbrowser').checked,
   };
 }
 async function startJob(payload) {
@@ -346,7 +409,7 @@ function renderBatchMetrics() {
   const body = table.createTBody();
   for (const record of batchRecords) {
     const row = body.insertRow();
-    const taskCell = row.insertCell(); taskCell.textContent = record.task.id;
+    const taskCell = row.insertCell(); taskCell.textContent = taskLabel(record.task);
     const metrics = arms.map(arm => batchArmMetric(record.job.arms?.[arm]));
     const tokenValues = metrics.map(metric => metric.tokens).filter(value => value != null && Number.isFinite(value));
     const costValues = metrics.map(metric => metric.cost).filter(value => value != null && Number.isFinite(value));
@@ -366,7 +429,7 @@ function appendBatchResult(task, job) {
   batchRecords.push({task, job});
   renderBatchMetrics();
   const wrapper = document.createElement('article'); wrapper.className = 'card result';
-  const heading = document.createElement('h3'); heading.textContent = (task.suite || 'task') + ' · ' + task.id; wrapper.append(heading);
+  const heading = document.createElement('h3'); heading.textContent = taskLabel(task); wrapper.append(heading);
   const prompt = document.createElement('p'); prompt.className = 'run-meta'; prompt.textContent = task.prompt; wrapper.append(prompt);
   for (const [name, arm] of Object.entries(job.arms || {})) {
     const section = document.createElement('div'); section.className = 'arm';
@@ -401,7 +464,8 @@ $('run-form').addEventListener('submit', async event => {
   try { selected = tasksToExecute(); }
   catch (error) { $('error').textContent = error.message; return; }
   if (!$('openrouter-key').value.trim()) { $('error').textContent = 'Enter an OpenRouter key first.'; return; }
-  if (!$('run-petite').checked && !$('run-jina').checked && !$('run-search').checked && !$('run-hyperbrowser').checked) {
+  if (selected.some(task => !task.trial) &&
+      !$('run-petite').checked && !$('run-jina').checked && !$('run-search').checked && !$('run-hyperbrowser').checked) {
     $('error').textContent = 'Select at least one comparison.'; return;
   }
   const button = $('execute'); button.disabled = true; $('error').textContent = '';
@@ -410,7 +474,7 @@ $('run-form').addEventListener('submit', async event => {
   let completed = 0;
   try {
     for (const task of selected) {
-      $('batch-summary').textContent = `Running ${completed + 1}/${selected.length}: ${task.id}`;
+      $('batch-summary').textContent = `Running ${completed + 1}/${selected.length}: ${taskLabel(task)}`;
       const job = await poll(await startJob(requestPayload(task)), false);
       appendBatchResult(task, job);
       completed += 1;

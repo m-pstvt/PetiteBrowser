@@ -4,7 +4,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from benchmark import test_page as dashboard
-from benchmark.trial_tasks import TASKS
+from benchmark.trial import live_link_allowed
+from benchmark.trial_tasks import LIVE_TASKS, TASKS
 from petite_browser.mcp_server import PetiteAPI, _server
 
 
@@ -51,3 +52,16 @@ def test_v2_mcp_cannot_perform_the_required_form_and_dialog_actions():
     required = {"fill_form", "browser_action", "overlay"}
     assert not (required & asyncio.run(names("v2")))
     assert required <= asyncio.run(names("v3"))
+
+
+def test_live_presets_are_separate_and_calculator_navigation_is_scoped():
+    client = TestClient(dashboard.app)
+    presets = {task["id"]: task for task in client.get("/api/tasks").json()["tasks"] if task["suite"] == "Live V3"}
+    assert presets.keys() == LIVE_TASKS.keys()
+    calculator = LIVE_TASKS["live-redundancy-calculator"]
+    url, prefix = calculator["url"], calculator["follow_prefix"]
+    assert live_link_allowed(url, url + "/y", prefix)
+    assert not live_link_allowed(url, url + "/y/%2e%2e/%2e%2e", prefix)
+    assert not live_link_allowed(url, "https://example.test" + prefix, prefix)
+    assert not live_link_allowed(url, url + "/y-not-the-calculator", prefix)
+    assert not live_link_allowed(url, url, None)

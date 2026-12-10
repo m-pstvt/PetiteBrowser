@@ -2,6 +2,7 @@
 
 TASKS = {
     "trial-dependent-form": {
+        "title": "Dispatch quote with dependent fields",
         "path": "dispatch",
         "prompt": ("On the sample dispatch page, choose International shipping, then Germany. "
                    "Include tracking and check the quote. Report the total and delivery time. "
@@ -10,6 +11,7 @@ TASKS = {
         "evidence": ("Germany, tracked: £24.50",),
     },
     "trial-fitment-dialog": {
+        "title": "Choose a fitment in a dialog",
         "path": "fitment",
         "prompt": ("Look up synthetic reference DEMO-165. In the fitment dialog, choose "
                    "165/60 R14 75H. Report the cheapest fitted option and its price. "
@@ -18,12 +20,56 @@ TASKS = {
         "evidence": ("Budget Drive — £52.50",),
     },
     "trial-compare-depots": {
+        "title": "Compare two depot quotes",
         "path": "depots",
         "prompt": ("Get stock quotes for product DEMO-42 from both North and South. "
                    "Use the lookup form for each depot. Which depot has the lower unit price, "
                    "and what is the difference? Include both displayed prices."),
         "facts": (r"\bSouth\b", r"18\.50", r"16\.25", r"2\.25"),
         "evidence": ("North: £18.50 per unit", "South: £16.25 per unit"),
+    },
+}
+
+LIVE_TASKS = {
+    "live-redundancy-calculator": {
+        "title": "GOV.UK · Redundancy calculator",
+        "url": "https://www.gov.uk/calculate-your-redundancy-pay",
+        "follow_prefix": "/calculate-your-redundancy-pay/y",
+        "prompt": ("Use the GOV.UK calculator. For a fictional worker made redundant on 15 June 2026, "
+                   "aged 40 on that date, with 10 full years of service and £500 gross weekly pay, "
+                   "run the calculator and report the displayed result. Do not apply for anything."),
+        "facts": (r"£\s*5,?000\b|5,?000\s*(?:GBP|pounds?)",),
+        "evidence": ("Your statutory redundancy payment is £5,000",),
+    },
+    "live-wind-chill-calculator": {
+        "title": "National Weather Service · Wind chill",
+        "url": "https://www.weather.gov/ffc/metcalc",
+        "challenge": True,
+        "prompt": ("Use the National Weather Service calculator on this page to find the displayed "
+                   "wind chill for 30 °F and 15 mph. Quote the exact text in the wind-chill result "
+                   "field after using Calculate WC. Do not calculate or round the result yourself. "
+                   "If you cannot read the field, say so. Stay on this page."),
+        "facts": (r"\b19\s*(?:°\s*)?(?:F\b|Fahrenheit\b)",),
+        "evidence": ("19 F / -7 C",),
+    },
+    "live-sunrise-sunset": {
+        "title": "US Naval Observatory · Sunrise and sunset",
+        "url": "https://aa.usno.navy.mil/data/RS_OneDay.html",
+        "prompt": ("Use the site's coordinates form for 21 June 2026 at latitude 51.48° north and "
+                   "longitude 0°, with time zone UTC (offset 0) and no daylight saving adjustment. "
+                   "Report the displayed sunrise and sunset times in UTC. Use the form and its "
+                   "displayed results, not a separate API."),
+        "facts": (r"\b0?3:43\b", r"\b20:21\b"),
+        "evidence": ("Rise: 03:43", "Set: 20:21"),
+    },
+    "live-public-council-lookup": {
+        "title": "GOV.UK · Council lookup for a public address",
+        "url": "https://www.gov.uk/find-local-council",
+        "prompt": ("Use this GOV.UK postcode form for the public address 10 Downing Street (SW1A 2AA). "
+                   "Report the council and resolve the website link to confirm its exact destination. "
+                   "Do not visit the council website."),
+        "facts": (r"\bCity of Westminster\b", r"https://www\.westminster\.gov\.uk\b"),
+        "evidence": ("Your local authority is City of Westminster", "https://www.westminster.gov.uk/"),
     },
 }
 

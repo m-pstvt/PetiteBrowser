@@ -5,12 +5,14 @@ import asyncio
 from dataclasses import asdict
 from pathlib import Path
 import json
+import posixpath
 import re
 from time import monotonic
+from urllib.parse import unquote, urlsplit
 
 from benchmark.compare import Usage
 from benchmark.compare_web_search import OpenRouterClient, total_cost
-from benchmark.trial_tasks import TASKS
+from benchmark.trial_tasks import LIVE_TASKS, TASKS
 from petite_browser.mcp_server import PetiteAPI, _server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,11 +50,21 @@ def extract(pattern: str, text: str) -> str:
     return match[1]
 
 
+def live_link_allowed(start_url, target, prefix):
+    if not prefix:
+        return False
+    start, end = urlsplit(start_url), urlsplit(target)
+    path = posixpath.normpath(unquote(end.path))
+    return ((start.scheme, start.netloc) == (end.scheme, end.netloc)
+            and (path == prefix or path.startswith(prefix + "/")))
+
+
 class Trial:
-    def __init__(self, server, url):
+    def __init__(self, server, url, *, live_case=None):
         self.mcp = _server(PetiteAPI(server))
         self.url = url
         self.session = ""
+        self.live_case = live_case
 
     async def call(self, name, **args):
         if name == "open_page":
@@ -61,6 +73,11 @@ class Trial:
             args = {"url": self.url}
         elif self.session:
             args["session_id"] = self.session
+        if name == "follow_link" and self.live_case is not None:
+            resolved = await self.call("resolve_handles", handle_ids=[args["link_id"]])
+            target = re.search(r" — (https?://\S+)\s*$", resolved, re.M)
+            if not target or not live_link_allowed(self.url, target[1], self.live_case.get("follow_prefix")):
+                return "[error:TRIAL_LINK_OUT_OF_SCOPE] Stay within the selected calculator."
         result = await self.mcp.call_tool(name, args)
         blocks = result[0] if isinstance(result, tuple) else result
         output = "\n".join(block.text for block in blocks if block.type == "text")
@@ -98,21 +115,25 @@ async def smoke(server, url):
 
 async def model_demo(server, url, key, model, max_steps, status, *, task_id=TRIAL_ID):
     started = monotonic()
-    trial = Trial(server, url)
+    live_case = LIVE_TASKS.get(task_id)
+    trial = Trial(server, url, live_case=live_case)
     allowed = {"open_page", "follow_link", "get_page", "search_page", "get_text",
                "resolve_handles", "fill_form", "browser_action", "overlay"}
+    if live_case:
+        allowed.add("search_accessibility_tree")
     tools = [{"type": "function", "function": {"name": tool.name, "description": tool.description,
                                               "parameters": tool.inputSchema}}
              for tool in await trial.mcp.list_tools() if tool.name in allowed]
     client = OpenRouterClient(api_key=key, model=model, timeout=90, max_tokens=3200)
     guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    case = TASKS.get(task_id)
+    case = live_case or TASKS.get(task_id)
     prompt = case["prompt"] if case else TRIAL_PROMPT
     messages = [{"role": "system", "content": guide},
                 {"role": "user", "content": f"Starting URL: {url}\nTask: {prompt}"}]
     usage = Usage()
     turns, actions = [], []
     evidence = set()
+    blocked = False
     answer = ""
     finish_reason = None
     model_used = model
@@ -145,10 +166,17 @@ async def model_demo(server, url, key, model, max_steps, status, *, task_id=TRIA
                 except Exception:
                     output = "[error:TRIAL_TOOL_FAILED] Check the arguments and current page."
                 actions.append(name)
+                if "[blocked" in output.casefold():
+                    blocked = True
                 for expected in case["evidence"] if case else (EXPECTED,):
                     if expected.casefold() in output.casefold():
                         evidence.add(expected)
                 messages.append({"role": "tool", "tool_call_id": entry["id"], "content": output})
+                if blocked:
+                    answer = "[blocked] The site returned an access challenge. The trial stopped without retrying."
+                    break
+            if blocked:
+                break
     finally:
         await trial.close()
     required_facts = case["facts"] if case else (r"\b12\b", r"18\.50")
@@ -156,7 +184,9 @@ async def model_demo(server, url, key, model, max_steps, status, *, task_id=TRIA
     checked = all(item in evidence for item in expected_evidence) and all(
         re.search(pattern, answer, re.I) for pattern in required_facts
     )
+    check = ("Site access blocked" if blocked else "Matched expected facts and browser evidence" if checked
+             else "Expected facts or browser evidence missing")
     return {"answer": answer, "model_used": model_used, "finish_reason": finish_reason,
-            "trial_check": "Matched expected facts and browser evidence" if checked else "Expected facts or browser evidence missing",
+            "trial_check": check,
             "tool_call_count": len(actions), "usage": asdict(usage), "cost": total_cost(turns),
             "elapsed_seconds": round(monotonic() - started, 3)}

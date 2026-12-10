@@ -31,6 +31,14 @@ checkbox, a fitment dialog with a price comparison, and two depot lookups
 that require fresh form handles after navigation. These run only against
 Petite V3 and use no personal or real vehicle data.
 
+The dashboard separates **V3 interactions** (synthetic), **Live V3** (public
+sites), and **Reading comparisons** (comparison providers). Live V3 includes
+GOV.UK redundancy and public-address council lookups, the US Naval Observatory's
+sunrise and sunset form, and the National Weather Service's wind-chill calculator.
+Wind chill is marked as a challenge: a model can submit the form correctly but
+fail to read the updated field. None of these tasks makes an application,
+booking, or purchase. Keep the synthetic tasks for release checks.
+
 To watch the agent, set your own `PETITE_WATCH_KEY` (at least 32 bytes) before
 starting Compose. Open [Live sessions](http://127.0.0.1:8090/watch), enter that
 key, and connect before clicking **Execute tasks**. The trial binds both ports

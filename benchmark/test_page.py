@@ -37,7 +37,7 @@ from benchmark.compare import (  # noqa: E402
 from benchmark.compare_web_search import OpenRouterClient, total_cost  # noqa: E402
 from benchmark.task_eval import load_tasks  # noqa: E402
 from benchmark import trial  # noqa: E402
-from benchmark.trial_tasks import PAGES as TRIAL_PAGES, TASKS as TRIAL_TASKS  # noqa: E402
+from benchmark.trial_tasks import LIVE_TASKS, PAGES as TRIAL_PAGES, TASKS as TRIAL_TASKS  # noqa: E402
 
 PAGE = (ROOT / "benchmark" / "test_page.html").read_text(encoding="utf-8")
 TASKS_PATH = ROOT / "benchmark" / "tasks" / "demo.json"
@@ -561,10 +561,13 @@ async def browse() -> HTMLResponse:
 @app.get("/api/tasks")
 async def tasks() -> dict[str, Any]:
     try:
-        values: list[dict[str, Any]] = [{"id": trial.TRIAL_ID, "suite": "trial", "url": TRIAL_URL,
+        values: list[dict[str, Any]] = [{"id": trial.TRIAL_ID, "title": "Warehouse quickstart", "suite": "trial", "url": TRIAL_URL,
                                         "prompt": trial.TRIAL_PROMPT, "trial": True}]
-        values.extend({"id": task_id, "suite": "V3 interactions", "url": f"{TRIAL_URL}/{task['path']}",
+        values.extend({"id": task_id, "title": task["title"], "suite": "V3 interactions", "url": f"{TRIAL_URL}/{task['path']}",
                        "prompt": task["prompt"], "trial": True} for task_id, task in TRIAL_TASKS.items())
+        values.extend({"id": task_id, "title": task["title"], "suite": "Live V3", "url": task["url"],
+                       "prompt": task["prompt"], "trial": True, "challenge": task.get("challenge", False)}
+                      for task_id, task in LIVE_TASKS.items())
         for suite, path in (("demo", TASKS_PATH), ("coverage", COVERAGE_TASKS_PATH)):
             for task in load_tasks(path):
                 task = {**task, "suite": suite}
@@ -623,11 +626,11 @@ async def models(request: ModelsRequest) -> dict[str, Any]:
 @app.post("/api/run")
 async def run(request: RunRequest) -> dict[str, str]:
     if request.trial:
-        task = TRIAL_TASKS.get(request.trial_id)
+        task = LIVE_TASKS.get(request.trial_id) or TRIAL_TASKS.get(request.trial_id)
         if task is None and request.trial_id != trial.TRIAL_ID:
             raise HTTPException(422, "Unknown interaction preset")
         request = request.model_copy(update={
-            "url": f"{TRIAL_URL}/{task['path']}" if task else TRIAL_URL,
+            "url": (task.get("url") or f"{TRIAL_URL}/{task['path']}") if task else TRIAL_URL,
             "prompt": task["prompt"] if task else trial.TRIAL_PROMPT, "petite": True,
             "jina": False, "web_search": False, "hyperbrowser": False,
         })
